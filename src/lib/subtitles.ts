@@ -68,7 +68,7 @@ function escapeAss(text: string): string {
 export type SubtitleOptions = {
   width: number;
   height: number;
-  /** Vertical position of the caption block (px from bottom). */
+  /** Vertical position of the caption block (px from bottom; 0 when centered). */
   marginV: number;
   fontName: string;
   fontSize: number;
@@ -76,6 +76,11 @@ export type SubtitleOptions = {
   highlightColour: string;
   baseColour: string;
   outlineColour: string;
+  /**
+   * ASS numpad alignment: 1/2/3 = bottom row, 4/5/6 = top row, 7/8/9 = middle
+   * row. Default 2 = bottom-center (the existing look).
+   */
+  alignment: number;
 };
 
 export const DEFAULT_SUBTITLE_OPTIONS: SubtitleOptions = {
@@ -87,7 +92,20 @@ export const DEFAULT_SUBTITLE_OPTIONS: SubtitleOptions = {
   baseColour: "&H00FFFFFF",
   highlightColour: "&H0000D7FF",
   outlineColour: "&H00101010",
+  alignment: 2,
 };
+
+/**
+ * Caption style presets (position / size / karaoke-tint), inspired by
+ * MoneyPrinterTurbo's subtitle styling controls. The ASS renderer already
+ * supports all of these — presets only change the style parameters.
+ */
+export const CAPTION_STYLES = ["default", "large", "center", "clean"] as const;
+export type CaptionStyle = (typeof CAPTION_STYLES)[number];
+
+export function normalizeCaptionStyle(value: unknown): CaptionStyle {
+  return (CAPTION_STYLES as readonly string[]).includes(String(value)) ? (value as CaptionStyle) : "default";
+}
 
 function assHeader(options: SubtitleOptions): string {
   return [
@@ -101,7 +119,7 @@ function assHeader(options: SubtitleOptions): string {
     "",
     "[V4+ Styles]",
     "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding",
-    `Style: Cap,${options.fontName},${options.fontSize},${options.baseColour},${options.highlightColour},${options.outlineColour},&H64000000,-1,0,0,0,100,100,1,0,1,7,3,2,80,80,${options.marginV},1`,
+    `Style: Cap,${options.fontName},${options.fontSize},${options.baseColour},${options.highlightColour},${options.outlineColour},&H64000000,-1,0,0,0,100,100,1,0,1,7,3,${options.alignment},80,80,${options.marginV},1`,
     "",
     "[Events]",
     "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
@@ -151,17 +169,41 @@ export function buildSrt(segments: Array<{ start: number; end: number; text: str
 
 /**
  * Pick subtitle sizing. Smaller sources get a proportionally smaller canvas so
- * 480p uploads still get readable, well-proportioned captions.
+ * 480p uploads still get readable, well-proportioned captions. The style
+ * preset adjusts position/size/karaoke tint on top of the base sizing.
  */
-export function subtitleOptionsFor(width: number, height: number): SubtitleOptions {
+export function subtitleOptionsFor(width: number, height: number, style: CaptionStyle | string = "default"): SubtitleOptions {
   const base = DEFAULT_SUBTITLE_OPTIONS;
-  if (width >= 1000) return base;
+  const captionStyle = normalizeCaptionStyle(style);
+  // Per-preset multipliers applied to the base (1080p) values.
+  // ASS numpad alignment: 1/2/3 = bottom, 4/5/6 = top, 7/8/9 = middle row.
+  const variant: Record<CaptionStyle, { font: number; margin: number; alignment: number; killHighlight: boolean }> = {
+    default: { font: 1, margin: 1, alignment: 2, killHighlight: false },
+    large: { font: 1.32, margin: 1.15, alignment: 2, killHighlight: false },
+    center: { font: 0.95, margin: 0, alignment: 8, killHighlight: false },
+    clean: { font: 0.9, margin: 0.85, alignment: 2, killHighlight: true },
+  };
+  const preset = variant[captionStyle] ?? variant.default;
+  const fontSize = Math.max(1, Math.round(base.fontSize * preset.font));
+  const marginV = preset.margin === 0 ? 0 : Math.round(base.marginV * preset.margin);
+  if (width >= 1000) {
+    // Keep the 1080x1920 virtual canvas (prior behavior for HD sources).
+    return {
+      ...base,
+      fontSize,
+      marginV,
+      alignment: preset.alignment,
+      highlightColour: preset.killHighlight ? base.baseColour : base.highlightColour,
+    };
+  }
   const scale = Math.max(0.6, width / 1080);
   return {
     ...base,
     width,
     height,
-    fontSize: Math.round(base.fontSize * scale),
-    marginV: Math.round(base.marginV * scale),
+    fontSize: Math.round(fontSize * scale),
+    marginV: marginV === 0 ? 0 : Math.round(marginV * scale),
+    alignment: preset.alignment,
+    highlightColour: preset.killHighlight ? base.baseColour : base.highlightColour,
   };
 }

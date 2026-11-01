@@ -1,5 +1,6 @@
 import type { AnalysisCheckpoint, DocumentaryScene, ExplainerScript, JobMode, StoryAnalysisCheckpoint } from "@/lib/types";
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -60,6 +61,10 @@ export const jobs = pgTable(
     subtitlesEnabled: integer("subtitles_enabled").notNull().default(1),
     outputFormat: text("output_format").notNull().default("9:16"),
 
+    /** Narration speed multiplier for movie/documentary (0.5-2.0; null = 1.0). */
+    narrationRate: real("narration_rate"),
+    /** Caption style preset for burned-in subtitles (default | large | center | clean). */
+    captionStyle: text("caption_style"),
     musicObjectKey: text("music_object_key"),
     musicFileName: text("music_file_name"),
     musicAnalysis: jsonb("music_analysis").$type<{
@@ -261,8 +266,30 @@ export const jobEvents = pgTable(
   (table) => [index("job_events_job_id_idx").on(table.jobId)],
 );
 
+/**
+ * External API keys for programmatic access to the /api/v1 surface.
+ * Only a SHA-256 hash + a short display prefix are stored — the full key is
+ * shown exactly once at creation and can never be recovered (or logged).
+ */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    /** Stable short prefix for identification (never secret on its own). */
+    keyPrefix: text("key_prefix").notNull(),
+    /** SHA-256 (hex) of the full key. The plaintext key is not stored. */
+    keyHash: text("key_hash").notNull(),
+    disabled: boolean("disabled").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (table) => [index("api_keys_prefix_idx").on(table.keyPrefix)],
+);
+
 export type JobRow = typeof jobs.$inferSelect;
 export type MediaAssetRow = typeof mediaAssets.$inferSelect;
 export type ClipRow = typeof clips.$inferSelect;
 export type JobEventRow = typeof jobEvents.$inferSelect;
 export type MusicTrackRow = typeof musicTracks.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;

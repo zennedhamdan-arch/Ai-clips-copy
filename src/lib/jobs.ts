@@ -14,6 +14,8 @@ import {
 } from "./storage";
 import { checkR2, deleteObjects, deletePendingMusicOlderThan, headObject, sourceObjectKey } from "./object-storage";
 import { normalizeOutputFormat, type OutputFormat } from "./output-format";
+import { normalizeNarrationRate } from "./narration-rate";
+import { normalizeCaptionStyle } from "./subtitles";
 import { normalizeAssetIds, normalizeMediaMode, resolveJobAssets, type MediaMode } from "./media-library";
 import { deleteJobPrefix } from "./object-storage";
 import type { ApiJob, DocumentaryScene, ExplainerScript, JobMode, JobStatus, Stage } from "./types";
@@ -309,6 +311,10 @@ export type CreateJobInput = {
   topicText?: string | null;
   /** Target narration length for movie/documentary jobs. */
   targetSec?: number | null;
+  /** Narration speed 0.5-2.0 for movie/documentary (1 = normal pace). */
+  narrationRate?: number | null;
+  /** Caption style preset for burned-in subtitles (default | large | center | clean). */
+  captionStyle?: string | null;
 };
 
 export async function createJob(input: CreateJobInput): Promise<string> {
@@ -334,6 +340,16 @@ export async function createJob(input: CreateJobInput): Promise<string> {
   const targetSec = input.targetSec !== undefined && input.targetSec !== null
     ? Math.max(30, Math.min(300, Math.round(input.targetSec)))
     : null;
+  // Narration speed + caption style are meaningful for the narrated modes;
+  // storing them for every mode is harmless (clips mode ignores both).
+  const narrationRate =
+    mode === "movie_explainer" || mode === "documentary"
+      ? normalizeNarrationRate(input.narrationRate)
+      : null;
+  const captionStyle =
+    input.captionStyle !== undefined && input.captionStyle !== null && input.captionStyle !== ""
+      ? normalizeCaptionStyle(input.captionStyle)
+      : null;
 
   const mediaMode = normalizeMediaMode(input.mediaMode);
   const id = input.id ?? `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -391,6 +407,8 @@ export async function createJob(input: CreateJobInput): Promise<string> {
       topic: input.topic?.trim().slice(0, 200) || null,
       topicText: input.topicText?.trim().slice(0, 30_000) || null,
       targetSec,
+      narrationRate,
+      captionStyle,
       workDir: jobRoot(id),
       expiresAt: new Date(Date.now() + config.retentionHours * 3600 * 1000),
     });
@@ -419,13 +437,15 @@ export async function createJob(input: CreateJobInput): Promise<string> {
 }
 
 /** UI-safe summaries of the movie/documentary checkpoint documents. */
-function mapJobExtras(job: typeof jobs.$inferSelect): Pick<ApiJob, "mode" | "topic" | "targetSec" | "script" | "scenes"> {
+function mapJobExtras(job: typeof jobs.$inferSelect): Pick<ApiJob, "mode" | "topic" | "targetSec" | "narrationRate" | "captionStyle" | "script" | "scenes"> {
   const script = job.script as ExplainerScript | null;
   const scenes = Array.isArray(job.scenes) ? (job.scenes as DocumentaryScene[]) : null;
   return {
     mode: normalizeJobMode(job.mode),
     topic: job.topic,
     targetSec: job.targetSec,
+    narrationRate: job.narrationRate,
+    captionStyle: job.captionStyle,
     script: script && script.version === 1 && Array.isArray(script.sections)
       ? {
           title: script.title,

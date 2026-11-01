@@ -530,13 +530,27 @@ function fontsDir(): string {
  * Transcode any decoded audio (WAV/L16/FLAC/MP3) to 44.1kHz stereo MP3.
  * Used to normalize narration files so every job stores one consistent format.
  */
-export async function transcodeAudio(options: { input: string; output: string; bitrateK?: number }): Promise<void> {
-  await run(ffmpegBin(), [
+export async function transcodeAudio(options: {
+  input: string;
+  output: string;
+  bitrateK?: number;
+  /**
+   * Optional speed multiplier applied with the `atempo` filter (pitch is
+   * preserved). atempo is stable in 0.5-2.0; callers must clamp (see
+   * normalizeNarrationRate). 1 / omitted = unchanged speed.
+   */
+  rate?: number;
+}): Promise<void> {
+  const args = [
     "-hide_banner", "-loglevel", "error", "-y",
     "-i", options.input,
-    "-c:a", "libmp3lame", "-b:a", `${options.bitrateK ?? 128}k`, "-ar", "44100", "-ac", "2",
-    options.output,
-  ], { capture: true, timeoutSec: 300 });
+  ];
+  if (options.rate !== undefined && Number.isFinite(options.rate) && options.rate !== 1) {
+    const tempo = Math.min(2, Math.max(0.5, options.rate));
+    args.push("-af", `atempo=${tempo.toFixed(3)}`);
+  }
+  args.push("-c:a", "libmp3lame", "-b:a", `${options.bitrateK ?? 128}k`, "-ar", "44100", "-ac", "2", options.output);
+  await run(ffmpegBin(), args, { capture: true, timeoutSec: 300 });
 }
 
 /**

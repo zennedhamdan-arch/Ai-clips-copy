@@ -237,14 +237,18 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 (`src/lib/audio/`):
 
 * **Narration (TTS).** `AUDIO_TTS_PROVIDERS` orders the narration providers
-  (default `gemini,openai`). Gemini TTS reuses `GEMINI_API_KEY`/`GEMINI_BASE_URL`
-  (`TTS_GEMINI_MODEL`, `TTS_GEMINI_VOICE`); OpenAI-compatible TTS uses the documented
-  `POST {OPENAI_TTS_BASE_URL}/audio/speech` endpoint with `OPENAI_API_KEY`,
-  `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`. Each provider gets up to 2 attempts with
-  bounded exponential backoff for transient failures (429/5xx/network/malformed
-  output); non-transient failures skip to the next provider. Every generated file is
-  ffprobe-verified before use. If every provider fails the job fails at the
-  `narration` stage and a retry resumes exactly there.
+  (default `gemini,openai`; e.g. `gemini,fish` to make Fish the fallback). Gemini TTS
+  reuses `GEMINI_API_KEY`/`GEMINI_BASE_URL` (`TTS_GEMINI_MODEL`, `TTS_GEMINI_VOICE`);
+  OpenAI-compatible TTS uses the documented `POST {OPENAI_TTS_BASE_URL}/audio/speech`
+  endpoint with `OPENAI_API_KEY`, `OPENAI_TTS_MODEL`, `OPENAI_TTS_VOICE`; Fish Audio TTS
+  uses the documented `POST {FISH_TTS_BASE_URL}/v1/tts` endpoint with `FISH_API_KEY`
+  (model chosen by the `model` header, default `s2.1-pro-free`) and returns raw audio
+  bytes that are container-checked (content-type + magic bytes) before the existing
+  ffprobe verification. Each provider gets up to 2 attempts with bounded exponential
+  backoff for transient failures (429/5xx/network/malformed output); non-transient
+  failures skip to the next provider. Every generated file is ffprobe-verified before
+  use. If every provider fails the job fails at the `narration` stage and a retry
+  resumes exactly there.
 * **Music/SFX.** `AUDIO_MUSIC_PROVIDERS` orders the music providers
   (default `b2,freetouse`). `b2` reuses the existing Backblaze B2 Music Library
   (AI metadata selection, then deterministic fallback); `freetouse` uses the public
@@ -263,10 +267,85 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 | `AUDIO_MOCK` | `1` enables the offline mock providers (testing only) |
 | `TTS_GEMINI_MODEL` / `TTS_GEMINI_VOICE` | Gemini TTS model/voice |
 | `OPENAI_API_KEY` / `OPENAI_TTS_BASE_URL` / `OPENAI_TTS_MODEL` / `OPENAI_TTS_VOICE` | OpenAI-compatible TTS |
+| `FISH_API_KEY` / `FISH_TTS_BASE_URL` / `FISH_TTS_MODEL` / `FISH_TTS_VOICE` | Fish Audio TTS (model sent via the `model` header; default model `s2.1-pro-free`) |
 | `FREETOUSE_BASE_URL` | Free To Use music API base (default `https://api.freetouse.com/v3`) |
 | `AUDIO_REQUEST_TIMEOUT_SEC` | Per-provider audio request timeout (default 180) |
 | `MOVIE_TARGET_SEC` | Default Movie Explainer target length (default 90) |
 | `DOC_TARGET_SEC` | Default Documentary target length (default 120) |
+
+## Narration speed and caption styles
+
+Two per-job rendering options (added to the Web UI forms and the API):
+
+* **Narration speed** (`narrationRate`, 0.5×–2.0×, default 1×) — Movie Explainer and
+  Documentary narrations are rendered at normal pace by the TTS provider, then sped up
+  or slowed down with FFmpeg's `atempo` filter (pitch preserved) while transcoding to
+  MP3. The scene timing and duration sanity-check use the final (rate-adjusted) length.
+* **Caption style** (`captionStyle`) — presets for the burned-in karaoke captions:
+  `default` (current look: cyan word highlight, bottom), `large` (bigger captions,
+  bottom), `center` (middle of frame), `clean` (no highlight, smaller, bottom).
+
+## External API (API keys)
+
+Connect your other projects to ClipForge with a key-authenticated REST surface.
+Keys are created/revoked in the admin UI (`/admin/api-keys`, behind
+`ADMIN_PASSWORD`) and stored **only as a SHA-256 hash** — the full key is shown
+exactly once at creation and can never be recovered or logged.
+
+### Create a key
+
+1. Open `/admin/api-keys` and sign in with `ADMIN_PASSWORD`.
+2. Give the key a name and click **Create key**.
+3. Copy the key (`ck_…`) immediately — it is not shown again.
+
+### Endpoints
+
+All endpoints require `Authorization: Bearer ck_…`. Job creation is the same code
+path as the Web UI (identical validation, modes, and options).
+
+| Method & path | Purpose |
+|---|---|
+| `GET /api/v1/health` | Verify the key works (returns key name/prefix) |
+| `POST /api/v1/jobs` | Create a job (clips / movie_explainer / documentary) |
+| `GET /api/v1/jobs?limit=20` | List recent jobs (newest first) |
+| `GET /api/v1/jobs/{id}` | Job status, progress, and result clips |
+
+### Examples
+
+```bash
+BASE="https://your-clipforge-service.onrender.com"
+KEY="ck_your_api_key"
+
+# 1) Narrated movie explainer from a public video URL
+curl -sS "$BASE/api/v1/jobs" \
+  -H "Authorization: Bearer $KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"url":"https://example.com/talk.mp4","mode":"movie_explainer","targetSec":90,"narrationRate":1.0,"captionStyle":"default","outputFormat":"9:16"}'
+# → { "jobId": "job_…", "status": "queued" }
+
+# 2) Poll until done
+curl -sS "$BASE/api/v1/jobs/job_…" -H "Authorization: Bearer $KEY"
+# → { "job": { "status":"completed", "progress":100, "clips":[ … "playbackUrl", "downloadUrl" … ] } }
+
+# 3) Download the finished clip
+#    (clip URLs are relative unless FRONTEND_URL is set, then absolute)
+curl -sS "$BASE/api/clips/{clipId}/file?download=1" -o clip.mp4
+
+# 4) Documentary from a topic (no video source)
+curl -sS "$BASE/api/v1/jobs" -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -d '{"mode":"documentary","topic":"The history of paper money","targetSec":120}'
+```
+
+Notes:
+
+* `clips` mode takes a public video `url` (direct MP4/MOV/MKV/WEBM, Dropbox, or
+  Google Drive link) and returns up to `requestedClips` short clips.
+* `movie_explainer` returns one narrated explainer; `documentary` takes `topic`
+  (+ optional `topicText`) instead of `url`.
+* Result clips are downloadable via `GET /api/clips/{id}/file` (Range supported);
+  `mapClip` exposes `playbackUrl` and `downloadUrl` on each clip.
+* Revoke a key in `/admin/api-keys` to cut access instantly. Jobs and retention
+  follow the normal lifecycle.
 
 ## Database migrations
 

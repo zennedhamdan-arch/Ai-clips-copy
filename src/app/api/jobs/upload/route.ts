@@ -38,6 +38,9 @@ export async function POST(request: Request) {
     const rawTargetSecRaw = url.searchParams.get("targetSec");
     const rawTargetSec = rawTargetSecRaw !== null && rawTargetSecRaw !== "" ? Number(rawTargetSecRaw) : NaN;
     const targetSec = Number.isFinite(rawTargetSec) ? Math.max(30, Math.min(300, Math.round(rawTargetSec))) : null;
+    const rawNarrationRate = url.searchParams.get("narrationRate");
+    const narrationRate = rawNarrationRate !== null && rawNarrationRate !== "" ? Number(rawNarrationRate) : undefined;
+    const captionStyle = url.searchParams.get("captionStyle") || undefined;
 
     const jobId = `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     uploadedKey = sourceObjectKey(jobId, fileName);
@@ -68,6 +71,8 @@ export async function POST(request: Request) {
       soundEffectAssetIds,
       mode,
       targetSec,
+      narrationRate,
+      captionStyle,
     });
     sourceAttachedToJob = true;
     pendingMusicKey = null;

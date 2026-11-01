@@ -19,6 +19,7 @@ import {
   type ResearchDocument,
 } from "./documentary-ai";
 import { isScriptComplete } from "./movie-ai";
+import { normalizeNarrationRate } from "./narration-rate";
 import { targetSecForMode } from "./movie-scenes";
 import { logEvent, patchJob, persistFailure, setStage, withJobLifecycle } from "./pipeline-core";
 import type { DocumentaryScene, ExplainerScript, StoryAnalysisCheckpoint } from "./types";
@@ -220,8 +221,10 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
           jobId,
         });
         const mp3Path = narrationPath;
-        await transcodeAudio({ input: generated.filePath, output: mp3Path });
-        const verified = await verifyAudioFile(mp3Path, estimateNarrationDurationSec(scene.narration));
+        // Narration speed (0.5-2.0x) applied via atempo; pitch preserved.
+        const narrationRate = normalizeNarrationRate(job.narrationRate);
+        await transcodeAudio({ input: generated.filePath, output: mp3Path, rate: narrationRate });
+        const verified = await verifyAudioFile(mp3Path, estimateNarrationDurationSec(scene.narration) / narrationRate);
         const objectKey = `jobs/${jobId}/audio/scene-${index}.mp3`;
         await uploadFileToR2(mp3Path, objectKey, "audio/mpeg");
         const stored = await headObject(objectKey);

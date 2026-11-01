@@ -82,6 +82,8 @@ export default function HomePage() {
   const [maxClipSec, setMaxClipSec] = useState(45);
   const [subtitles, setSubtitles] = useState(true);
   const [outputFormat, setOutputFormat] = useState<OutputFormat>("9:16");
+  const [narrationRate, setNarrationRate] = useState(1);
+  const [captionStyle, setCaptionStyle] = useState("default");
   const [mediaMode, setMediaMode] = useState<MediaMode>("none");
   const [libraryAssets, setLibraryAssets] = useState<LibraryAsset[]>([]);
   const [musicTracks, setMusicTracks] = useState<MusicTrackOption[]>([]);
@@ -269,6 +271,7 @@ export default function HomePage() {
       maxClipSec: String(maxClipSec),
       subtitles: subtitles ? "1" : "0",
       outputFormat,
+      captionStyle,
       mediaMode,
       musicAssetIds: selectedMusicIds.join(","),
       soundEffectAssetIds: selectedEffectIds.join(","),
@@ -297,6 +300,7 @@ export default function HomePage() {
           topic: null, targetSec: null, script: null, scenes: null,
           durationSec: null, width: null, height: null, fileSizeBytes: file.size, language: null,
           requestedClips: clipCount, maxClipSec, subtitlesEnabled: subtitles, outputFormat,
+          narrationRate: null, captionStyle,
           musicFileName: null, mediaMode, musicAssetIds: selectedMusicIds, soundEffectAssetIds: selectedEffectIds,
           analysisProvider: null, analysisModel: null, error: null, createdAt: new Date().toISOString(),
           finishedAt: null, expiresAt: null, clips: [], events: [], transcriptPreview: null,
@@ -311,7 +315,7 @@ export default function HomePage() {
       setError({ message: "Upload failed before reaching the server. Check your connection and try a smaller file." });
     };
     xhr.send(file);
-  }, [clipCount, file, limits, loadHistory, maxClipSec, mediaMode, outputFormat, selectedEffectIds, selectedMusicIds, subtitles]);
+  }, [captionStyle, clipCount, file, limits, loadHistory, maxClipSec, mediaMode, outputFormat, selectedEffectIds, selectedMusicIds, subtitles]);
 
   const submitUrl = useCallback(async () => {
     setError(null);
@@ -326,7 +330,7 @@ export default function HomePage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           url: videoUrl.trim(), requestedClips: clipCount, maxClipSec, subtitlesEnabled: subtitles,
-          outputFormat, mediaMode, musicAssetIds: selectedMusicIds, soundEffectAssetIds: selectedEffectIds,
+          outputFormat, captionStyle, mediaMode, musicAssetIds: selectedMusicIds, soundEffectAssetIds: selectedEffectIds,
         }),
       });
       const data = (await response.json()) as { jobId?: string; error?: string; detail?: string };
@@ -342,7 +346,7 @@ export default function HomePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [clipCount, loadHistory, maxClipSec, mediaMode, outputFormat, poll, selectedEffectIds, selectedMusicIds, subtitles, videoUrl]);
+  }, [captionStyle, clipCount, loadHistory, maxClipSec, mediaMode, outputFormat, poll, selectedEffectIds, selectedMusicIds, subtitles, videoUrl]);
 
   const submitMovie = useCallback(async () => {
     setError(null);
@@ -363,6 +367,7 @@ export default function HomePage() {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             url: movieUrl.trim(), mode: "movie_explainer", targetSec: movieTargetSec,
+            narrationRate, captionStyle,
             subtitlesEnabled: true, mediaMode: movieMusic,
           }),
         });
@@ -393,6 +398,8 @@ export default function HomePage() {
       filename: encodeURIComponent(chosen.name),
       mode: "movie_explainer",
       targetSec: String(movieTargetSec),
+      narrationRate: String(narrationRate),
+      captionStyle,
       subtitles: "1",
       mediaMode: movieMusic,
     });
@@ -420,6 +427,7 @@ export default function HomePage() {
           topic: null, targetSec: movieTargetSec, script: null, scenes: null,
           durationSec: null, width: null, height: null, fileSizeBytes: chosen.size, language: null,
           requestedClips: 1, maxClipSec, subtitlesEnabled: true, outputFormat: "9:16",
+          narrationRate, captionStyle,
           musicFileName: null, mediaMode: movieMusic, musicAssetIds: [], soundEffectAssetIds: [],
           analysisProvider: null, analysisModel: null, error: null, createdAt: new Date().toISOString(),
           finishedAt: null, expiresAt: null, clips: [], events: [], transcriptPreview: null,
@@ -434,7 +442,7 @@ export default function HomePage() {
       setError({ message: "Upload failed before reaching the server. Check your connection and try a smaller file." });
     };
     xhr.send(chosen);
-  }, [limits, loadHistory, maxClipSec, movieFile, movieMode, movieMusic, movieTargetSec, movieUrl, poll]);
+  }, [captionStyle, limits, loadHistory, maxClipSec, movieFile, movieMode, movieMusic, movieTargetSec, movieUrl, narrationRate, poll]);
 
   const submitDocumentary = useCallback(async () => {
     setError(null);
@@ -457,6 +465,7 @@ export default function HomePage() {
           topic,
           topicText: docMaterial.trim() || null,
           targetSec: docTargetSec,
+          narrationRate,
           subtitlesEnabled: true,
           mediaMode: docMusic,
         }),
@@ -475,7 +484,7 @@ export default function HomePage() {
     } finally {
       setSubmitting(false);
     }
-  }, [docMaterial, docMusic, docTargetSec, docTopic, loadHistory, poll]);
+  }, [docMaterial, docMusic, docTargetSec, docTopic, loadHistory, narrationRate, poll]);
 
   const retry = useCallback(async (jobId: string) => {
     setError(null);
@@ -527,7 +536,7 @@ export default function HomePage() {
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">ClipForge</h1>
             <p className="text-xs text-slate-400">Long video → shorts · movie explainers · documentaries</p>
-            <div className="mt-1 flex gap-3"><Link href="/music-library" className="text-[10px] font-medium text-indigo-300">🎵 Music Library (B2) →</Link><Link href="/media-library" className="text-[10px] font-medium text-indigo-300">Media Library →</Link><Link href="/admin/storage" className="text-[10px] font-medium text-slate-400">Admin storage →</Link></div>
+            <div className="mt-1 flex gap-3"><Link href="/music-library" className="text-[10px] font-medium text-indigo-300">🎵 Music Library (B2) →</Link><Link href="/media-library" className="text-[10px] font-medium text-indigo-300">Media Library →</Link><Link href="/admin/api-keys" className="text-[10px] font-medium text-slate-400">API keys →</Link><Link href="/admin/storage" className="text-[10px] font-medium text-slate-400">Admin storage →</Link></div>
           </div>
           <div className="flex flex-col items-end gap-1">
             <span
@@ -631,6 +640,20 @@ export default function HomePage() {
               </select>
             </label>
           </div>
+          <div className="mt-3 grid grid-cols-2 gap-3">
+            <label className="space-y-1">
+              <span className="text-[11px] font-medium text-slate-400">Narration speed <span className="text-slate-600">· 1× is normal</span></span>
+              <select
+                value={narrationRate}
+                onChange={(event) => setNarrationRate(Number(event.target.value))}
+                className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+              >
+                {[0.75, 1, 1.25, 1.5, 2].map((value) => (
+                  <option key={value} value={value}>{value}×</option>
+                ))}
+              </select>
+            </label>
+          </div>
           <button
             type="button"
             onClick={() => void submitDocumentary()}
@@ -730,6 +753,33 @@ export default function HomePage() {
                   >
                     <option value="auto">✨ Auto (B2 library → Free To Use)</option>
                     <option value="none">No music</option>
+                  </select>
+                </label>
+              </div>
+              <div className="mt-3 grid grid-cols-2 gap-3">
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-400">Narration speed <span className="text-slate-600">· 1× is normal</span></span>
+                  <select
+                    value={narrationRate}
+                    onChange={(event) => setNarrationRate(Number(event.target.value))}
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                  >
+                    {[0.75, 1, 1.25, 1.5, 2].map((value) => (
+                      <option key={value} value={value}>{value}×</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="space-y-1">
+                  <span className="text-[11px] font-medium text-slate-400">Caption style</span>
+                  <select
+                    value={captionStyle}
+                    onChange={(event) => setCaptionStyle(event.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                  >
+                    <option value="default">Default — karaoke highlight</option>
+                    <option value="large">Large — bigger captions</option>
+                    <option value="center">Center — middle of frame</option>
+                    <option value="clean">Clean — no highlight</option>
                   </select>
                 </label>
               </div>
@@ -940,6 +990,21 @@ export default function HomePage() {
                   className="h-5 w-5 accent-indigo-500"
                 />
               </label>
+              {subtitles ? (
+                <label className="mt-3 space-y-1">
+                  <span className="text-[11px] font-medium text-slate-400">Caption style</span>
+                  <select
+                    value={captionStyle}
+                    onChange={(event) => setCaptionStyle(event.target.value)}
+                    className="w-full rounded-lg border border-white/10 bg-black/30 px-2 py-2 text-xs text-white focus:border-indigo-400 focus:outline-none"
+                  >
+                    <option value="default">Default — karaoke highlight, bottom</option>
+                    <option value="large">Large — bigger captions, bottom</option>
+                    <option value="center">Center — middle of frame</option>
+                    <option value="clean">Clean — no highlight, smaller</option>
+                  </select>
+                </label>
+              ) : null}
             </>
           )}
         </section>

@@ -324,6 +324,10 @@ export type ApiJob = {
   sourceName: string;
   topic: string | null;
   targetSec: number | null;
+  /** Narration speed 0.5-2.0 used by movie/documentary (null = normal pace). */
+  narrationRate: number | null;
+  /** Caption style preset for burned-in subtitles (null = default). */
+  captionStyle: string | null;
   /** Movie explainer / documentary script summary for the UI. */
   script: {
     title: string;

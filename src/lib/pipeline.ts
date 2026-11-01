@@ -7,7 +7,7 @@ import { config, providersConfigured } from "./config";
 import { AppError, toErrorPayload } from "./errors";
 import { analyseTranscript } from "./analyze";
 import { extractPoster, probeVideo, renderVerticalClip } from "./ffmpeg";
-import { buildAssSubtitles, buildCaptionGroups, subtitleOptionsFor } from "./subtitles";
+import { buildAssSubtitles, buildCaptionGroups, normalizeCaptionStyle, subtitleOptionsFor } from "./subtitles";
 import { clipFileName } from "./storage";
 import { clipObjectKey, headObject, uploadFileToR2 } from "./object-storage";
 import { acquireAndAnalyzeMusic, musicOffsetForClip } from "./music";
@@ -265,7 +265,7 @@ async function runClipsPipeline(jobId: string): Promise<void> {
       const dimensions = outputDimensions(outputFormat);
       const renderEnhancements = [job.subtitlesEnabled !== 0 ? "captions" : "", requiredLibraryAssets.length || backgroundMusic ? "music/effects" : ""].filter(Boolean).join(" and ");
       await setStage(ctx, "rendering", `Rendering ${validated.length} ${outputFormat} clip(s)${renderEnhancements ? ` with ${renderEnhancements}` : ""}…`);
-      const subtitleOpts = subtitleOptionsFor(dimensions.width, dimensions.height);
+      const subtitleOpts = subtitleOptionsFor(dimensions.width, dimensions.height, normalizeCaptionStyle(job.captionStyle));
       let readyCount = 0;
       let failedCount = 0;
 

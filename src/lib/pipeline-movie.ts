@@ -5,7 +5,8 @@ import { db } from "@/db";
 import { clips, jobs } from "@/db/schema";
 import { config } from "./config";
 import { AppError } from "./errors";
-import { buildAssSubtitles, buildCaptionGroups, subtitleOptionsFor } from "./subtitles";
+import { buildAssSubtitles, buildCaptionGroups, normalizeCaptionStyle, subtitleOptionsFor } from "./subtitles";
+import { normalizeNarrationRate } from "./narration-rate";
 import { extractPoster, probeVideo, renderVerticalClip, transcodeAudio } from "./ffmpeg";
 import { clipObjectKey, downloadObjectToFile, headObject, uploadFileToR2 } from "./object-storage";
 import { generateNarration, selectMusic, verifyAudioFile, estimateNarrationDurationSec } from "./audio/router";
@@ -145,8 +146,10 @@ export async function runMoviePipeline(jobId: string): Promise<void> {
           jobId,
         });
         const mp3Path = localPath;
-        await transcodeAudio({ input: generated.filePath, output: mp3Path });
-        const verified = await verifyAudioFile(mp3Path, estimateNarrationDurationSec(section.narration));
+        // Narration speed (0.5-2.0x) is applied here via atempo — the TTS
+        // provider renders at normal pace; pitch is preserved.
+        await transcodeAudio({ input: generated.filePath, output: mp3Path, rate: normalizeNarrationRate(job.narrationRate) });
+        const verified = await verifyAudioFile(mp3Path, estimateNarrationDurationSec(section.narration) / normalizeNarrationRate(job.narrationRate));
         const objectKey = `jobs/${jobId}/audio/narration-${index}.mp3`;
         await uploadFileToR2(mp3Path, objectKey, "audio/mpeg");
         const stored = await headObject(objectKey);
@@ -186,7 +189,7 @@ export async function runMoviePipeline(jobId: string): Promise<void> {
         });
       }
 
-      const subtitleOpts = subtitleOptionsFor(config.targetWidth, config.targetHeight);
+      const subtitleOpts = subtitleOptionsFor(config.targetWidth, config.targetHeight, normalizeCaptionStyle(job.captionStyle));
       const segmentPaths: string[] = [];
       const segmentDurations: number[] = [];
       for (let index = 0; index < sections.length; index += 1) {
