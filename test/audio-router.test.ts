@@ -152,6 +152,98 @@ test("narration rejects empty text without calling any provider", async () => {
   assert.equal(neverCalled.attempts, 0);
 });
 
+/* ------------------------------------------------------------------ */
+/* Regression: production ENOENT on narration-raw-0.wav                */
+/* (job work dir gone while the pipeline was still narrating)          */
+/* ------------------------------------------------------------------ */
+
+test("A: narration succeeds when the output directory already exists", async () => {
+  const target = outPath("existing-dir.mp3");
+  assert.ok(existsSync(workDir), "precondition: output dir exists");
+  const provider = fakeTts("gemini", () => undefined);
+  const result = await generateNarration({
+    text: "Baseline path — the output directory is already there.",
+    outPath: target,
+    providersOverride: [provider],
+    verifyOverride: okVerify,
+    jobId: "test-job",
+  });
+  assert.equal(provider.attempts, 1);
+  assert.equal(result.providerId, "gemini");
+  assert.ok(existsSync(target));
+});
+
+test("B: narration prepares a missing output directory before providers write", async () => {
+  const nested = path.join(workDir, "fresh-job-dir", "narration-raw-0.wav");
+  assert.ok(!existsSync(path.dirname(nested)), "precondition: parent dir is missing");
+  // fakeTts writes directly with fs (like the real Gemini/Fish providers) —
+  // without the router's mkdir this is exactly the production ENOENT.
+  const provider = fakeTts("gemini", () => undefined);
+  const result = await generateNarration({
+    text: "The router must prepare the output directory for the provider.",
+    outPath: nested,
+    providersOverride: [provider],
+    verifyOverride: okVerify,
+    jobId: "test-job",
+  });
+  assert.equal(provider.attempts, 1, "no retry — provider wrote successfully on the prepared path");
+  assert.equal(result.providerId, "gemini");
+  assert.ok(existsSync(nested), "file landed in the directory the router created");
+});
+
+test("C: gemini failure hands fish the same valid output path (production scenario)", async () => {
+  const target = path.join(workDir, "gemini-fish", "narration-raw-0.wav");
+  const gemini = fakeTts("gemini", () => {
+    // Raw ENOENT, like the real provider when the parent dir is gone.
+    const error = new Error(`ENOENT: no such file or directory, open '${target}'`) as NodeJS.ErrnoException;
+    error.code = "ENOENT";
+    throw error;
+  });
+  const fish = fakeTts("fish", () => undefined);
+  const result = await generateNarration({
+    text: "When Gemini fails, Fish receives the same valid output path.",
+    outPath: target,
+    providersOverride: [gemini, fish],
+    verifyOverride: okVerify,
+    jobId: "test-job",
+  });
+  assert.equal(result.providerId, "fish");
+  assert.equal(gemini.attempts, 1, "ENOENT is non-transient: no retry, straight to the next provider");
+  assert.equal(fish.attempts, 1);
+  assert.ok(existsSync(target), "fish wrote to the same path the router prepared");
+});
+
+test("D: verification still rejects invalid (empty) audio", async () => {
+  const target = outPath("invalid-audio.mp3");
+  let attempts = 0;
+  const lying: TtsProvider = {
+    id: "lying",
+    label: "fake-lying",
+    ready: true,
+    async generateNarration(options) {
+      attempts += 1;
+      await writeFile(options.outPath, "tiny"); // 4 bytes — not real audio
+      return { providerId: "lying", filePath: options.outPath, bytes: 4, contentType: "audio/mpeg" };
+    },
+  };
+  await assert.rejects(
+    generateNarration({
+      text: "A provider that produces an empty file must not pass verification.",
+      outPath: target,
+      providersOverride: [lying],
+      jobId: "test-job", // no verifyOverride — the real verifyAudioFile gate runs
+    }),
+    (error: unknown) => {
+      assert.ok(error instanceof AppError);
+      assert.equal(error.kind, "audio_error");
+      assert.match(error.message, /missing or empty/);
+      return true;
+    },
+  );
+  assert.equal(attempts, 2, "transient audio_error is retried once, then the job pauses");
+  assert.ok(!existsSync(target), "invalid output is cleaned up after the failure");
+});
+
 test("audioProviderStatus reports readiness without network access", () => {
   const status = audioProviderStatus();
   const ttsIds = status.tts.map((p) => p.id);

@@ -6,6 +6,7 @@ import { AppError, toErrorPayload } from "./errors";
 import { checkBinaries } from "./ffmpeg";
 import { runPipeline } from "./pipeline";
 import {
+  PENDING_MARKER,
   assertDiskSpace,
   assertStorageWritable,
   ensureStorage,
@@ -211,6 +212,20 @@ export function queueSnapshot(): { pending: number; running: number } {
 /* Cleanup                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Local work-dir purge policy for cleanup. Pure so it is unit-testable
+ * without a database: a dir is only removable when its last activity left the
+ * retention window AND its job no longer has a database row (or it is the
+ * pending-uploads marker dir, which is always protected).
+ */
+export function buildPurgePolicy(cutoff: Date, liveJobIds: ReadonlySet<string>) {
+  return {
+    isExpired: (lastActivity: Date | null) =>
+      lastActivity !== null && lastActivity.getTime() < cutoff.getTime(),
+    isProtected: (jobId: string) => liveJobIds.has(jobId) || jobId === PENDING_MARKER,
+  };
+}
+
 export async function runCleanup(): Promise<{ removedJobs: number; removedDirs: string[]; removedPendingMusic: number }> {
   const cutoff = new Date(Date.now() - config.retentionHours * 3600 * 1000);
 
@@ -260,7 +275,13 @@ export async function runCleanup(): Promise<{ removedJobs: number; removedDirs: 
   }
 
   const { purgeExpiredJobs } = await import("./storage");
-  const removedDirs = await purgeExpiredJobs((expiresAt) => Boolean(expiresAt && expiresAt.getTime() <= Date.now()));
+  // Guard against the cleanup scheduler racing a live pipeline: never purge the
+  // work dir of a job that still has a database row (queued, processing, or
+  // completed-but-within-retention). Only orphaned dirs (no matching row) are
+  // eligible, and only once their last activity leaves the retention window.
+  const liveJobs = await db.select({ id: jobs.id }).from(jobs);
+  const policy = buildPurgePolicy(cutoff, new Set(liveJobs.map((row) => row.id)));
+  const removedDirs = await purgeExpiredJobs(policy.isExpired, policy.isProtected);
   const referencedMusic = await db.select({ key: jobs.musicObjectKey }).from(jobs);
   const protectedMusicKeys = new Set(referencedMusic.flatMap((item) => item.key ? [item.key] : []));
   const removedPendingMusic = await deletePendingMusicOlderThan(cutoff, protectedMusicKeys);

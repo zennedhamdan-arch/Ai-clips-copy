@@ -1,4 +1,5 @@
 import fsp from "node:fs/promises";
+import path from "node:path";
 import { config } from "../config";
 import { AppError } from "../errors";
 import { B2MusicProvider } from "./providers/b2-music";
@@ -100,6 +101,19 @@ export async function generateNarration(options: NarrationOptions): Promise<Narr
           "Set GEMINI_API_KEY (Gemini TTS), FISH_API_KEY (Fish Audio TTS), and/or OPENAI_API_KEY (OpenAI-compatible /audio/speech). " +
           "For local testing only, set AUDIO_MOCK=1 and include mock in AUDIO_TTS_PROVIDERS.",
       },
+    );
+  }
+  // The job work dir can disappear while a job is still running (for example a
+  // cleanup cycle that raced the pipeline). Every TTS provider writes directly
+  // to options.outPath, so make sure its parent dir exists before any provider
+  // opens it — recursive mkdir is a no-op when the directory is already there.
+  try {
+    await fsp.mkdir(path.dirname(options.outPath), { recursive: true });
+  } catch (error) {
+    throw new AppError(
+      "audio_error",
+      `Could not prepare narration output directory: ${(error as Error).message}`,
+      { status: 502, retryable: true, resumeStage: "narration" },
     );
   }
   const failures: string[] = [];
