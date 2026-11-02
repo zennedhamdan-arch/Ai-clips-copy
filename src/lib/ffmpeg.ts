@@ -570,6 +570,59 @@ export async function concatVideos(options: { inputs: string[]; output: string; 
   ], { capture: true, timeoutSec: 900 });
 }
 
+export type FinalMixPlan = {
+  /** Full -filter_complex for the final audio mix ("" when there is no audio). */
+  filterComplex: string;
+  /** FFmpeg input index of the looped music input, or null when there is none. */
+  musicInputIndex: number | null;
+  /** True when at least one audio source feeds the mix. */
+  hasAudio: boolean;
+};
+
+/**
+ * Build the final-mix filtergraph for narrated videos (pure — unit-testable
+ * without FFmpeg).
+ *
+ * Narration parts are delayed to their section offsets and mixed with
+ * `amix=duration=longest` so a later section is NEVER truncated when an
+ * earlier one ends (the old `duration=first` cut the whole mix to the first
+ * narration file). The mixed stream is then silence-padded and trimmed to
+ * exactly the body video duration, so the AAC stream always matches the video:
+ * silence tail when narration ends early, hard trim when a late section
+ * overruns the body.
+ */
+export function planFinalMixAudio(options: {
+  durationSec: number;
+  narrationParts: Array<{ startSec: number }>;
+  music?: { volume?: number } | null;
+}): FinalMixPlan {
+  const duration = Math.max(0.5, options.durationSec);
+  const filters: string[] = [];
+  const mixInputs: string[] = [];
+  options.narrationParts.forEach((part, index) => {
+    const inputIndex = 1 + index;
+    const delayMs = Math.round(Math.max(0, part.startSec) * 1000);
+    filters.push(
+      `[${inputIndex}:a]aresample=44100,asetpts=PTS-STARTPTS,adelay=${delayMs}:all=1[narr${index}]`,
+    );
+    mixInputs.push(`[narr${index}]`);
+  });
+  const musicInputIndex = options.music ? 1 + options.narrationParts.length : null;
+  if (options.music && musicInputIndex !== null) {
+    const volume = Math.max(0.03, Math.min(0.4, options.music.volume ?? 0.16));
+    const fadeOutStart = Math.max(0, duration - 1.2);
+    filters.push(
+      `[${musicInputIndex}:a]aresample=44100,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS,volume=${volume.toFixed(3)},afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${Math.min(1.2, duration).toFixed(3)}[music]`,
+    );
+    mixInputs.push("[music]");
+  }
+  if (!mixInputs.length) return { filterComplex: "", musicInputIndex: null, hasAudio: false };
+  filters.push(
+    `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=longest:dropout_transition=2:normalize=0,alimiter=limit=0.95,apad,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS[aout]`,
+  );
+  return { filterComplex: filters.join(";"), musicInputIndex, hasAudio: true };
+}
+
 /**
  * Final mix for narrated videos (Movie Explainer / Documentary): the body
  * video stream is COPIED (no re-encode — cheap on the small Render instance)
@@ -585,43 +638,25 @@ export async function composeFinalShort(options: {
   onProgress?: (ratio: number) => void;
 }): Promise<void> {
   const duration = Math.max(0.5, options.durationSec);
+  const plan = planFinalMixAudio({
+    durationSec: options.durationSec,
+    narrationParts: options.narrationParts,
+    music: options.music,
+  });
   const args: string[] = ["-hide_banner", "-loglevel", "warning", "-stats", "-y", "-i", options.body];
   for (const part of options.narrationParts) args.push("-i", part.input);
-  let musicIndex: number | null = null;
-  if (options.music) {
-    musicIndex = 1 + options.narrationParts.length;
+  if (plan.musicInputIndex !== null && options.music) {
     args.push("-stream_loop", "-1", "-i", options.music.input);
   }
 
-  const filters: string[] = [];
-  const mixInputs: string[] = [];
-  options.narrationParts.forEach((part, index) => {
-    const inputIndex = 1 + index;
-    const delayMs = Math.round(Math.max(0, part.startSec) * 1000);
-    filters.push(
-      `[${inputIndex}:a]aresample=44100,asetpts=PTS-STARTPTS,adelay=${delayMs}:all=1[narr${index}]`,
-    );
-    mixInputs.push(`[narr${index}]`);
-  });
-  if (musicIndex !== null && options.music) {
-    const volume = Math.max(0.03, Math.min(0.4, options.music.volume ?? 0.16));
-    const fadeOutStart = Math.max(0, duration - 1.2);
-    filters.push(
-      `[${musicIndex}:a]aresample=44100,atrim=duration=${duration.toFixed(3)},asetpts=PTS-STARTPTS,volume=${volume.toFixed(3)},afade=t=in:st=0:d=0.8,afade=t=out:st=${fadeOutStart.toFixed(3)}:d=${Math.min(1.2, duration).toFixed(3)}[music]`,
-    );
-    mixInputs.push("[music]");
-  }
-  if (!mixInputs.length) {
+  if (!plan.hasAudio) {
     // Video-only fallback (should not happen for narrated pipelines).
     args.push("-c", "copy", options.output);
     await run(ffmpegBin(), args, { timeoutSec: 300 });
     return;
   }
-  filters.push(
-    `${mixInputs.join("")}amix=inputs=${mixInputs.length}:duration=first:dropout_transition=2:normalize=0,alimiter=limit=0.95[aout]`,
-  );
   args.push(
-    "-filter_complex", filters.join(";"),
+    "-filter_complex", plan.filterComplex,
     "-map", "0:v", "-map", "[aout]",
     "-t", duration.toFixed(3),
     "-c:v", "copy",
