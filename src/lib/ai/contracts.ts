@@ -32,6 +32,8 @@ export const WORKER_ROLES = [
   "music",
   "quality_control",
   "editor",
+  /** Non-AI mechanical steps (source restore, FFmpeg assembly, storage). */
+  "engine",
 ] as const;
 
 export type WorkerRole = (typeof WORKER_ROLES)[number];
@@ -60,6 +62,9 @@ export const WORKER_CAPABILITIES: Record<WorkerRole, WorkerCapabilityRequirement
   music: { allOf: ["music_selection"] },
   quality_control: { allOf: ["structured_output"] },
   editor: { allOf: ["structured_output"] },
+  // Engine tasks carry their own capability requirement (e.g.
+  // speech_to_text for transcription); a bare engine step needs no model.
+  engine: { allOf: [] },
 };
 
 /* ------------------------------------------------------------------ */
@@ -393,10 +398,12 @@ export type WorkerTask = {
 const TASK_TRANSITIONS: Record<TaskStatus, readonly TaskStatus[]> = {
   pending: ["assigned", "cancelled"],
   assigned: ["running", "waiting_for_provider", "cancelled"],
-  running: ["validating", "failed", "waiting_for_provider", "cancelled"],
+  // An attempt can fail while running (→ retrying when retryable, → failed
+  // when not) or hand off to an async provider (→ waiting_for_provider).
+  running: ["validating", "failed", "retrying", "waiting_for_provider", "cancelled"],
   waiting_for_provider: ["running", "failed", "cancelled"],
   validating: ["completed", "failed", "retrying"],
-  retrying: ["assigned", "cancelled"],
+  retrying: ["pending", "assigned", "cancelled"],
   failed: ["retrying", "cancelled"],
   completed: [],
   cancelled: [],

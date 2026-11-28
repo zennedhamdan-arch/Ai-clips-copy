@@ -287,9 +287,60 @@ export const apiKeys = pgTable(
   (table) => [index("api_keys_prefix_idx").on(table.keyPrefix)],
 );
 
+/**
+ * AI Director task state (Phase 2): one row per workflow task per job.
+ * Idempotent task ids (task_${jobId}_${slug}) make upserts safe — a resumed
+ * job never duplicates task rows. Derived data for the dashboard; the
+ * authoritative checkpoint is job_workflow.snapshot.
+ */
+export const jobTasks = pgTable(
+  "job_tasks",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    /** Stable plan slug (transcribe, script, render, …). */
+    slug: text("slug").notNull(),
+    workerRole: text("worker_role").notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    paid: boolean("paid").notNull().default(false),
+    optional: boolean("optional").notNull().default(false),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    estimatedCostUsd: real("estimated_cost_usd"),
+    actualCostUsd: real("actual_cost_usd"),
+    dependsOn: jsonb("depends_on"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("job_tasks_job_id_idx").on(table.jobId)],
+);
+
+/**
+ * One exact workflow checkpoint per job: the full WorkflowEngine snapshot
+ * (task states, spent budget, cancel flag). Resume = read this row and
+ * WorkflowEngine.restore(snapshot) — safe across crashes/restarts while
+ * keeping the single-worker in-process queue.
+ */
+export const jobWorkflow = pgTable(
+  "job_workflow",
+  {
+    jobId: text("job_id")
+      .primaryKey()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    snapshot: jsonb("snapshot").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+);
+
 export type JobRow = typeof jobs.$inferSelect;
 export type MediaAssetRow = typeof mediaAssets.$inferSelect;
 export type ClipRow = typeof clips.$inferSelect;
 export type JobEventRow = typeof jobEvents.$inferSelect;
 export type MusicTrackRow = typeof musicTracks.$inferSelect;
 export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type JobTaskRow = typeof jobTasks.$inferSelect;
+export type JobWorkflowRow = typeof jobWorkflow.$inferSelect;

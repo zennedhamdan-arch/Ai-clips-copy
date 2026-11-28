@@ -20,13 +20,60 @@ export {
   createModelRegistry,
   evaluateModelAvailability,
   modelRegistry,
+  selectForRequirement,
+  type CapabilityRequirement,
   type ModelRegistry,
   type RejectedModel,
   type RejectionReason,
   type RegisteredModel,
+  type RequirementSelection,
   type SelectionOptions,
   type SelectionResult,
 } from "./registry";
+
+export {
+  buildProductionPlan,
+  modePlan,
+  planTaskId,
+  type PlannedTask,
+} from "./plan";
+
+export {
+  WorkflowEngine,
+  type EngineTask,
+  type ExecutorContext,
+  type ExecutorOutput,
+  type TaskExecutor,
+  type TaskPoller,
+  type WorkflowOptions,
+  type WorkflowResult,
+  type WorkflowSnapshot,
+} from "./workflow";
+
+export {
+  createDirector,
+  director,
+  type Director,
+  type DirectorJob,
+  type DirectorOptions,
+  type ProductionReport,
+  type TaskAssignment,
+} from "./director";
+
+export {
+  createMusicWorker,
+  createStructuredTextWorker,
+  createVoiceWorker,
+} from "./workers";
+
+export {
+  listJobTasks,
+  loadWorkflowCheckpoint,
+  saveWorkflowCheckpoint,
+  taskRowsFromSnapshot,
+  taskSlug,
+  type JobTaskStatus,
+} from "./taskstore";
 
 export {
   canTransitionTask,

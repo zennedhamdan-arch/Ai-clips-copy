@@ -325,5 +325,55 @@ export function createModelRegistry(models: readonly RegisteredModel[] = buildCl
   };
 }
 
+export type CapabilityRequirement = {
+  /** The model must support ALL of these. */
+  allOf: Capability[];
+  /** AND at least one of these (when present). */
+  anyOf?: Capability[];
+};
+
+function satisfiesRequirement(model: RegisteredModel, requirement: CapabilityRequirement): boolean {
+  const caps = new Set(model.capabilities);
+  for (const capability of requirement.allOf) {
+    if (!caps.has(capability)) return false;
+  }
+  if (requirement.anyOf && !requirement.anyOf.some((capability) => caps.has(capability))) return false;
+  return true;
+}
+
+export type RequirementSelection = { eligible: RegisteredModel[]; rejected: RejectedModel[] };
+
+/**
+ * General capability-aware selection used by the AI Director: pick the
+ * best-ordered configured provider/model that satisfies an arbitrary
+ * requirement (allOf + anyOf), applying the same credentials/paid/order
+ * checks as single-capability selection.
+ */
+export function selectForRequirement(
+  registry: ModelRegistry,
+  requirement: CapabilityRequirement,
+  options: SelectionOptions = {},
+): RequirementSelection {
+  const eligible: RegisteredModel[] = [];
+  const rejected: RejectedModel[] = [];
+  for (const model of registry.models) {
+    if (!satisfiesRequirement(model, requirement)) {
+      rejected.push({
+        model,
+        reason: "incompatible_capability",
+        detail: `${model.provider}/${model.model} does not satisfy [${requirement.allOf.join(", ") || "—"}]${requirement.anyOf ? ` + one-of [${requirement.anyOf.join(", ")}]` : ""}`,
+      });
+      continue;
+    }
+    const unavailable = evaluateModelAvailability(model, options);
+    if (unavailable) {
+      rejected.push(unavailable);
+      continue;
+    }
+    eligible.push(model);
+  }
+  return { eligible, rejected };
+}
+
 /** The shared production registry instance. */
 export const modelRegistry = createModelRegistry();
