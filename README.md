@@ -272,6 +272,7 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 | `AUDIO_REQUEST_TIMEOUT_SEC` | Per-provider audio request timeout (default 180) |
 | `MOVIE_TARGET_SEC` | Default Movie Explainer target length (default 90) |
 | `DOC_TARGET_SEC` | Default Documentary target length (default 120) |
+| `PAID_GENERATION_ENABLED` | `1` to allow paid AI providers/models (image/video generation). Default `0` — free-first policy, never a silent free→paid switch |
 
 ## Narration speed and caption styles
 
@@ -284,6 +285,46 @@ Two per-job rendering options (added to the Web UI forms and the API):
 * **Caption style** (`captionStyle`) — presets for the burned-in karaoke captions:
   `default` (current look: cyan word highlight, bottom), `large` (bigger captions,
   bottom), `center` (middle of frame), `clean` (no highlight, smaller, bottom).
+
+## AI production foundation (capability registry + worker contracts)
+
+ClipForge is evolving from "one big pipeline" into an AI production studio: a
+central **AI Director** coordinates **specialist workers** (research,
+fact-check, scriptwriting, visual direction, image generation, video
+generation, voice, music, quality control, editing), and every model is
+picked by **capability**, not by hardcoding.
+
+Phase 1 (this codebase) adds the foundation in `src/lib/ai/` — the existing
+provider routers (`analyze.ts` text/structured JSON with the `ANALYSIS_PROVIDERS`
+order, and the shared audio layer for TTS/music) remain the execution layer and
+are untouched:
+
+* **Capability registry** (`src/lib/ai/registry.ts`) — a central table of
+  providers/models with *declared* capabilities (`text_generation`,
+  `structured_output`, `research`, `vision`, `image_generation`,
+  `text_to_video`, `text_to_speech`, `music_selection`, …). Selection is
+  capability-aware and free-first:
+  - a text-only model can never be selected for image generation, and a
+    fallback is only ever another provider with the same capability;
+  - missing credentials are reported by env-var name, never guessed;
+  - models priced `paid` are only eligible when `PAID_GENERATION_ENABLED=1`
+    (no silent free→paid switch); "free" is only ever claimed for verified
+    free API access;
+  - provider order (priority) is preserved — the registry never re-sorts.
+* **Specialist worker contracts** (`src/lib/ai/contracts.ts`) — typed
+  input/output contracts for every specialist, a role→capability requirement
+  map (`WORKER_CAPABILITIES`), capability-aware worker→provider assignment
+  (`selectWorkerProvider`), and the production task model (task states
+  `pending → assigned → running → validating → completed`, plus
+  `failed / retrying / cancelled / waiting_for_provider`, attempts, cost
+  fields, and idempotency keys) that the Phase-2 Director/workflow engine
+  will execute.
+
+No image/video-generation provider is registered yet: capabilities are never
+assumed from a provider catalog. Phase 3 verifies one image provider's real
+endpoint/auth/output format and registers it here; the Documentary pipeline's
+existing procedural FFmpeg scene cards remain the fallback when no image
+provider is configured.
 
 ## External API (API keys)
 

@@ -200,6 +200,13 @@ export const config = {
   maxClipCount: num("MAX_CLIP_COUNT", 8),
   minClipSec: num("MIN_CLIP_SEC", 12),
   maxClipSec: num("MAX_CLIP_SEC", 90),
+
+  /**
+   * Cost control (free-first policy). Paid providers/models are NEVER
+   * selected automatically: image/video generation and any model priced
+   * "paid" only become eligible when this is explicitly enabled.
+   */
+  paidGenerationEnabled: bool("PAID_GENERATION_ENABLED", false),
 } as const;
 
 export type AnalysisProvider = "gemini" | "openrouter" | "groq" | "nvidia";
