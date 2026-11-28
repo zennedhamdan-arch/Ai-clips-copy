@@ -189,6 +189,25 @@ export function buildClipForgeRegistry(): RegisteredModel[] {
       timeoutSec: config.audioRequestTimeoutSec,
       notes: "Free developer-tier default model; paid tiers exist if FISH_TTS_MODEL is overridden.",
     },
+    // --- Image generation (Phase 3: real documentary scene visuals) ------
+    // VERIFIED against the Gemini API docs: POST /v1beta/models/{model}:
+    // generateContent with generationConfig.responseModalities = ["TEXT",
+    // "IMAGE"]; response parts carry inlineData {mimeType, base64}. Same
+    // base URL + GEMINI_API_KEY as the text/TTS entries. Paid (no free
+    // tier on the current pricing table) → gated by PAID_GENERATION_
+    // ENABLED; the pipeline additionally requires DOCUMENTARY_IMAGE_GEN_
+    // ENABLED and falls back to procedural cards on any failure.
+    {
+      id: "gemini-image",
+      provider: "gemini",
+      model: config.geminiImageModel || "unconfigured",
+      capabilities: ["image_generation"],
+      requiresEnv: ["GEMINI_API_KEY"],
+      pricing: "paid",
+      supportsAsyncTasks: false,
+      timeoutSec: config.imageRequestTimeoutSec,
+      notes: "Native Gemini image model (Nano Banana line). PNG output, SynthID-watermarked. Verify IMAGE_COST_PER_IMAGE_USD against current pricing.",
+    },
     // --- Music selection (NOT music generation) -------------------------
     {
       id: "b2-music-library",

@@ -108,26 +108,36 @@ test("director: paid generation disabled → no paid assignment anywhere in a pl
   }
 });
 
-test("director: all AI tasks resolve with configured credentials — except honestly-reported gaps", () => {
+test("director: all AI tasks resolve with configured credentials — paid image task gated honestly", () => {
+  // Default: paid generation disabled. Every non-paid AI task resolves; the
+  // documentary images task (paid Gemini image model) is reported honestly
+  // as paid_disabled and optional — never a silent fake worker.
   const d = createDirector({ env });
   for (const mode of ["clips", "movie_explainer", "documentary"] as const) {
     const report = d.planProduction({ id: `job_ok_${mode}`, mode });
     const aiTasks = report.assignments.filter((a) => !a.local);
     assert.ok(aiTasks.length >= 3, `${mode} has AI tasks`);
     for (const a of aiTasks) {
-      if (a.slug === "images") continue; // covered by the gap assertion below
+      if (a.slug === "images") continue; // covered by the paid-gate assertions below
       assert.equal(a.unavailableReason, null, `${mode}/${a.slug}: ${a.unavailableReason ?? ""}`);
       assert.ok(a.provider, `${mode}/${a.slug} has a provider`);
       assert.ok(a.model, `${mode}/${a.slug} has a model`);
     }
   }
-  // The ONE known gap (documentary images, no image provider configured yet)
-  // is reported honestly and is optional — never a silent fake worker.
   const doc = d.planProduction({ id: "job_gap", mode: "documentary" });
   const images = doc.assignments.find((a) => a.slug === "images");
-  assert.equal(images?.unavailableReason, "no_provider_registered");
+  assert.equal(images?.unavailableReason, "paid_generation_disabled", "paid image model is gated when PAID_GENERATION_ENABLED is off");
   assert.equal(images?.optional, true);
   assert.ok(doc.unavailable.some((u) => u.slug === "images"));
+
+  // With paid generation explicitly enabled, the image task resolves to the
+  // verified Gemini provider (and is flagged paid, for the budget).
+  const dPaid = createDirector({ env, paidGenerationEnabled: true });
+  const docPaid = dPaid.planProduction({ id: "job_paidimg", mode: "documentary" });
+  const imagesPaid = docPaid.assignments.find((a) => a.slug === "images");
+  assert.equal(imagesPaid?.unavailableReason, null, "paid enabled → image task resolves");
+  assert.equal(imagesPaid?.provider, "gemini");
+  assert.equal(imagesPaid?.paid, true);
 });
 
 test("director: missing credentials → deterministic unavailable reason (no silent failure)", () => {

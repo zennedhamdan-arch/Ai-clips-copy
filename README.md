@@ -273,6 +273,10 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 | `MOVIE_TARGET_SEC` | Default Movie Explainer target length (default 90) |
 | `DOC_TARGET_SEC` | Default Documentary target length (default 120) |
 | `PAID_GENERATION_ENABLED` | `1` to allow paid AI providers/models (image/video generation). Default `0` — free-first policy, never a silent free→paid switch |
+| `DOCUMENTARY_IMAGE_GEN_ENABLED` | `1` to generate **real** documentary scene images from each scene's `visualPrompt` (Gemini image model). Default `0`. Requires `PAID_GENERATION_ENABLED=1` + `GEMINI_API_KEY`. On any failure it falls back to the procedural FFmpeg scene cards — never blocks the production |
+| `GEMINI_IMAGE_MODEL` | Gemini image model used for scene visuals (default `gemini-2.5-flash-image`) |
+| `IMAGE_COST_PER_IMAGE_USD` | Per-image cost used for accounting (default `0.039`; verify against current provider pricing) |
+| `IMAGE_REQUEST_TIMEOUT_SEC` | Timeout for a single image-generation request (default `180`) |
 
 ## Narration speed and caption styles
 
@@ -320,11 +324,59 @@ are untouched:
   fields, and idempotency keys) that the Phase-2 Director/workflow engine
   will execute.
 
-No image/video-generation provider is registered yet: capabilities are never
-assumed from a provider catalog. Phase 3 verifies one image provider's real
-endpoint/auth/output format and registers it here; the Documentary pipeline's
-existing procedural FFmpeg scene cards remain the fallback when no image
-provider is configured.
+### Phase 2 — AI Director + workflow engine + checkpoints
+
+* **AI Director** (`src/lib/ai/director.ts`) — understands the job mode,
+  builds its production plan (`src/lib/ai/plan.ts`: stable task slugs + real
+  dependencies per mode; optional tasks like music/fact-check/images never
+  block), and assigns providers/models **by capability** through the
+  registry. Unassignable capabilities are reported with an honest reason
+  (`paid_generation_disabled | missing_credentials | provider_order |
+  no_provider_registered`) — never a fake worker.
+* **Workflow engine** (`src/lib/ai/workflow.ts`) — a pure (no I/O) task-graph
+  executor: dependency gating, bounded idempotent retries,
+  `waiting_for_provider` parking with **iteration-capped polling** (it never
+  blocks on a long-running provider), `snapshot()`/`restore()` checkpoints,
+  and a **budget hard-stop**: once spent cost reaches the job budget, PAID
+  tasks are cancelled (cascading to unreachable dependents) while free work
+  continues.
+* **Checkpoints** — `job_workflow` stores the exact engine snapshot per job
+  and `job_tasks` stores per-task rows (migration `drizzle/0010_job_tasks.sql`,
+  additive + idempotent). Resume after a crash reuses the same task ids, so
+  completed work is never re-run. The single-worker in-process queue is
+  preserved — the engine is pure and the store is a thin adapter.
+
+### Phase 3 — real documentary image generation
+
+Documentary scene visuals can now be **real AI-generated images** from each
+scene's `visualPrompt` instead of only the procedural FFmpeg gradient cards:
+
+* **Provider** — Gemini native image model (default
+  `gemini-2.5-flash-image`, env `GEMINI_IMAGE_MODEL`) via the verified
+  `POST /v1beta/models/{model}:generateContent` endpoint with
+  `responseModalities: ["TEXT","IMAGE"]` — the same base URL and
+  `GEMINI_API_KEY` the app already uses. The model is registered in the
+  capability registry as `image_generation`, priced **paid** (no free tier on
+  the current pricing table), so it is selected only when
+  `PAID_GENERATION_ENABLED=1`.
+* **Feature flag** — `DOCUMENTARY_IMAGE_GEN_ENABLED=1` (default `0`) is
+  required in addition to the paid gate. Both off ⇒ procedural cards, as
+  before — zero behavior change by default.
+* **Safety** — every generated image is verified (PNG/JPEG magic bytes,
+  minimum size) before being turned into the scene-card video
+  (`stillToSceneCard`, same H.264 9:16 contract as the procedural cards) and
+  verified in R2 exactly like procedural cards. **Any failure falls back to
+  the procedural card** with a `warn` job event — image generation never
+  sinks a production. `jobs.scenes` records `assetSource: "generated" |
+  "procedural"` per scene (JSONB — no migration).
+* **Cost** — each generated image is accounted at
+  `IMAGE_COST_PER_IMAGE_USD` (verify against current provider pricing) and
+  logged per scene.
+
+No video-generation provider is registered yet: capabilities are never
+assumed from a provider catalog. Phase 4 verifies one async video provider's
+real submit/poll/retrieve flow and registers it here; the existing FFmpeg
+composition remains the default.
 
 ## External API (API keys)
 

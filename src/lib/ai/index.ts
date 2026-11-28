@@ -76,6 +76,16 @@ export {
 } from "./taskstore";
 
 export {
+  buildSceneImagePrompt,
+  extractImageFromResponse,
+  generateSceneImage,
+  looksLikeImage,
+  shouldTryImageGeneration,
+  type GeminiImageResponse,
+  type ImageGenResult,
+} from "./imagegen";
+
+export {
   canTransitionTask,
   isTerminalTask,
   selectWorkerProvider,

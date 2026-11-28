@@ -5,7 +5,8 @@ import { db } from "@/db";
 import { clips, jobs } from "@/db/schema";
 import { config } from "./config";
 import { AppError } from "./errors";
-import { concatVideos, composeFinalShort, composeScene, extractPoster, generateSceneCard, mediaDurationSeconds, probeVideo, transcodeAudio } from "./ffmpeg";
+import { buildSceneImagePrompt, generateSceneImage, shouldTryImageGeneration } from "./ai/imagegen";
+import { concatVideos, composeFinalShort, composeScene, extractPoster, generateSceneCard, mediaDurationSeconds, probeVideo, stillToSceneCard, transcodeAudio } from "./ffmpeg";
 import { clipObjectKey, downloadObjectToFile, headObject, uploadFileToR2 } from "./object-storage";
 import { estimateNarrationDurationSec, generateNarration, selectMusic, verifyAudioFile } from "./audio/router";
 import {
@@ -169,16 +170,53 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
         scene.assetError = null;
         scenes[index] = scene;
         await setStage(ctx, "assets", `Generating scene visual ${index + 1}/${scenes.length}: ${scene.heading}`, Math.round(58 + (index / scenes.length) * 5));
-        await generateSceneCard({
-          output: cardPath,
-          durationSec: scene.targetSec,
-          title: scene.heading,
-          subtitle: topic.length > 64 ? `${topic.slice(0, 61)}…` : topic,
-          width: config.targetWidth,
-          height: config.targetHeight,
-          fps: config.targetFps,
-          palette: paletteForScene(scene),
-        });
+        // Phase 3: REAL image generation from the scene's visualPrompt
+        // (Gemini image model). Only when both flags are on and a key
+        // exists; ANY failure falls back to the procedural card below —
+        // image generation never sinks the production.
+        let usedGeneratedImage = false;
+        if (shouldTryImageGeneration({
+          documentaryImageGenEnabled: config.documentaryImageGenEnabled,
+          paidGenerationEnabled: config.paidGenerationEnabled,
+          apiKey: config.geminiApiKey,
+          visualPrompt: scene.visualPrompt,
+        })) {
+          try {
+            const generated = await generateSceneImage({
+              prompt: buildSceneImagePrompt(scene.visualPrompt),
+              outPath: path.join(ctx.workDir, `scene-image-${index}.png`),
+            });
+            await stillToSceneCard({
+              input: generated.filePath,
+              output: cardPath,
+              durationSec: scene.targetSec,
+              width: config.targetWidth,
+              height: config.targetHeight,
+              fps: config.targetFps,
+            });
+            usedGeneratedImage = true;
+            scene.assetSource = "generated";
+            scenes[index] = scene;
+            await logEvent(ctx, "info", "assets", `Scene ${index + 1}/${scenes.length} visual generated via ${generated.provider}/${generated.model} (${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)}/image).`);
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} image generation failed (${msg.slice(0, 240)}) — using procedural card fallback.`);
+          }
+        }
+        if (!usedGeneratedImage) {
+          scene.assetSource = "procedural";
+          scenes[index] = scene;
+          await generateSceneCard({
+            output: cardPath,
+            durationSec: scene.targetSec,
+            title: scene.heading,
+            subtitle: topic.length > 64 ? `${topic.slice(0, 61)}…` : topic,
+            width: config.targetWidth,
+            height: config.targetHeight,
+            fps: config.targetFps,
+            palette: paletteForScene(scene),
+          });
+        }
         const cardProbe = await probeVideo(cardPath);
         if (!cardProbe.hasVideo || cardProbe.durationSec < 1) {
           throw new AppError("ffmpeg_error", `Scene ${index + 1} visual failed verification.`, { retryable: true, resumeStage: "assets" });

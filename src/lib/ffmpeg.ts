@@ -867,6 +867,36 @@ export async function generateSceneCard(options: {
   ], { capture: true, timeoutSec: Math.max(240, Math.round(duration * 10)) });
 }
 
+/**
+ * Turn a still image (e.g. a generated scene image) into the scene-card
+ * video the compositor expects: cover-fit to the target canvas, exact
+ * duration, H.264 yuv420p — the same output contract as generateSceneCard.
+ */
+export async function stillToSceneCard(options: {
+  input: string;
+  output: string;
+  durationSec: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+}): Promise<void> {
+  const width = options.width ?? 1080;
+  const height = options.height ?? 1920;
+  const fps = options.fps ?? 30;
+  const duration = Math.max(2, options.durationSec);
+  await run(ffmpegBin(), [
+    "-hide_banner", "-loglevel", "error", "-y",
+    "-loop", "1", "-i", options.input,
+    "-vf", `scale=${width}:${height}:force_original_aspect_ratio=increase,crop=${width}:${height},format=yuv420p`,
+    "-t", duration.toFixed(3),
+    "-r", String(fps),
+    "-c:v", "libx264", "-preset", "veryfast", "-crf", "21",
+    "-pix_fmt", "yuv420p", "-profile:v", "high",
+    "-movflags", "+faststart",
+    options.output,
+  ], { capture: true, timeoutSec: Math.max(240, Math.round(duration * 10)) });
+}
+
 /** Pull a still frame so the UI can show a poster for each clip. */
 export async function extractPoster(options: {
   input: string;

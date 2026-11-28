@@ -207,6 +207,22 @@ export const config = {
    * "paid" only become eligible when this is explicitly enabled.
    */
   paidGenerationEnabled: bool("PAID_GENERATION_ENABLED", false),
+
+  /**
+   * Phase 3 — real documentary image generation from each scene's
+   * visualPrompt. OFF by default: it uses a paid Gemini image model, so it
+   * only runs when BOTH this flag and PAID_GENERATION_ENABLED are set and a
+   * GEMINI_API_KEY exists. When off (or on failure) the pipeline falls back
+   * to the procedural FFmpeg scene cards — it never blocks the production.
+   */
+  documentaryImageGenEnabled: bool("DOCUMENTARY_IMAGE_GEN_ENABLED", false),
+  /** Native Gemini image model ("Nano Banana" line). */
+  geminiImageModel: str("GEMINI_IMAGE_MODEL", "gemini-2.5-flash-image"),
+  imageRequestTimeoutSec: num("IMAGE_REQUEST_TIMEOUT_SEC", 180),
+  /** Generated images smaller than this are rejected as invalid. */
+  imageMinBytes: num("IMAGE_MIN_BYTES", 10_000),
+  /** Per-image cost used for accounting (verify against provider pricing). */
+  imageCostPerImageUsd: num("IMAGE_COST_PER_IMAGE_USD", 0.039),
 } as const;
 
 export type AnalysisProvider = "gemini" | "openrouter" | "groq" | "nvidia";

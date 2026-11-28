@@ -55,13 +55,16 @@ test("registry: the table covers the existing providers with declared capabiliti
   assert.deepEqual((byId.get("freetouse-music") as RegisteredModel).capabilities, ["music_selection"]);
 });
 
-test("registry: no unverified provider capabilities are claimed (image/video stay absent)", () => {
+test("registry: no unverified provider capabilities are claimed (only the verified image provider; video stays absent)", () => {
   const models = buildClipForgeRegistry();
-  // Honest registry: no image/video generation provider is configured in this
-  // app, so NONE is registered. Selection must report "unavailable", and
-  // Phase 3/4 adapters register entries here after verifying their APIs.
+  // Phase 3 verified the Gemini image endpoint/auth/output, so gemini-image
+  // MAY claim image_generation. Nothing else may. Video generation and music
+  // GENERATION are still unverified — they must stay absent.
   for (const model of models) {
-    assert.ok(!model.capabilities.includes("image_generation"), `${model.id} must not claim image_generation without a verified API`);
+    if (model.capabilities.includes("image_generation")) {
+      assert.equal(model.id, "gemini-image", `only the verified provider may claim image_generation`);
+      assert.equal(model.pricing, "paid", "the image model is paid — never claimed as free");
+    }
     assert.ok(!model.capabilities.includes("text_to_video"), `${model.id} must not claim text_to_video without a verified API`);
     assert.ok(!model.capabilities.includes("music_generation"), `${model.id} selects music, it does not generate it`);
   }
