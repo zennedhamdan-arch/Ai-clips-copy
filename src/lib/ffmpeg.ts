@@ -868,11 +868,12 @@ export async function generateSceneCard(options: {
 }
 
 /**
- * Turn a still image (e.g. a generated scene image) into the scene-card
- * video the compositor expects: cover-fit to the target canvas, exact
- * duration, H.264 yuv420p — the same output contract as generateSceneCard.
+ * Loop a short asset (a still image OR a generated video clip) into the
+ * scene-card video the compositor expects: cover-fit to the target canvas,
+ * exact duration, H.264 yuv420p — the same output contract as
+ * generateSceneCard. FFmpeg's -loop 1 works for both input kinds.
  */
-export async function stillToSceneCard(options: {
+async function loopAssetToSceneCard(options: {
   input: string;
   output: string;
   durationSec: number;
@@ -895,6 +896,30 @@ export async function stillToSceneCard(options: {
     "-movflags", "+faststart",
     options.output,
   ], { capture: true, timeoutSec: Math.max(240, Math.round(duration * 10)) });
+}
+
+/** Still image (e.g. a generated scene image) → scene-card video. */
+export async function stillToSceneCard(options: {
+  input: string;
+  output: string;
+  durationSec: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+}): Promise<void> {
+  await loopAssetToSceneCard(options);
+}
+
+/** Generated video clip (≤15s) → scene-card video, looped to scene length. */
+export async function loopVideoToSceneCard(options: {
+  input: string;
+  output: string;
+  durationSec: number;
+  width?: number;
+  height?: number;
+  fps?: number;
+}): Promise<void> {
+  await loopAssetToSceneCard(options);
 }
 
 /** Pull a still frame so the UI can show a poster for each clip. */

@@ -86,6 +86,20 @@ export {
 } from "./imagegen";
 
 export {
+  buildVideoPrompt,
+  clampVideoDuration,
+  createGeminiVideoProvider,
+  extractVideoFromInteraction,
+  generateVideo,
+  looksLikeMp4,
+  shouldTryVideoGeneration,
+  type VideoGenProvider,
+  type VideoGenResult,
+  type VideoGenSubmission,
+  type VideoPollState,
+} from "./video";
+
+export {
   canTransitionTask,
   isTerminalTask,
   selectWorkerProvider,

@@ -208,6 +208,26 @@ export function buildClipForgeRegistry(): RegisteredModel[] {
       timeoutSec: config.imageRequestTimeoutSec,
       notes: "Native Gemini image model (Nano Banana line). PNG output, SynthID-watermarked. Verify IMAGE_COST_PER_IMAGE_USD against current pricing.",
     },
+    // --- Video generation (Phase 4: async submit → poll → retrieve) ------
+    // VERIFIED against the Gemini API docs (Interactions API, GA June 2026):
+    // POST /v1beta/interactions with background=true → immediate {id};
+    // poll GET /v1beta/interactions/{id} (in_progress → completed/failed);
+    // result steps[].content[] carry {type:"video", mime_type, data|uri}.
+    // 3–15s clips, 9:16 supported, 720p default. Veo 3.1 preview is
+    // deprecated (shutdown 2026-10-22) and NOT used. Paid: $0.07/s at 720p,
+    // no free tier → PAID_GENERATION_ENABLED-gated; the pipeline also
+    // requires DOCUMENTARY_VIDEO_GEN_ENABLED + a per-job wait budget.
+    {
+      id: "gemini-omni-video",
+      provider: "gemini",
+      model: config.geminiVideoModel || "unconfigured",
+      capabilities: ["text_to_video", "image_to_video"],
+      requiresEnv: ["GEMINI_API_KEY"],
+      pricing: "paid",
+      supportsAsyncTasks: true,
+      timeoutSec: 60,
+      notes: "Async: submit returns immediately; poll is bounded by VIDEO_GEN_MAX_WAIT_SEC. $0.07/s at 720p — verify VIDEO_COST_PER_SECOND_USD.",
+    },
     // --- Music selection (NOT music generation) -------------------------
     {
       id: "b2-music-library",

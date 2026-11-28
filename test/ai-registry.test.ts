@@ -55,17 +55,22 @@ test("registry: the table covers the existing providers with declared capabiliti
   assert.deepEqual((byId.get("freetouse-music") as RegisteredModel).capabilities, ["music_selection"]);
 });
 
-test("registry: no unverified provider capabilities are claimed (only the verified image provider; video stays absent)", () => {
+test("registry: only verified providers may claim generation capabilities", () => {
   const models = buildClipForgeRegistry();
-  // Phase 3 verified the Gemini image endpoint/auth/output, so gemini-image
-  // MAY claim image_generation. Nothing else may. Video generation and music
-  // GENERATION are still unverified — they must stay absent.
+  // Phase 3 verified the Gemini image endpoint; Phase 4 verified the Gemini
+  // Omni Flash video flow (background submit → poll → retrieve). ONLY those
+  // two may claim image/video generation. Music GENERATION is still
+  // unverified — it must stay absent (music_selection is the verified one).
   for (const model of models) {
     if (model.capabilities.includes("image_generation")) {
       assert.equal(model.id, "gemini-image", `only the verified provider may claim image_generation`);
       assert.equal(model.pricing, "paid", "the image model is paid — never claimed as free");
     }
-    assert.ok(!model.capabilities.includes("text_to_video"), `${model.id} must not claim text_to_video without a verified API`);
+    if (model.capabilities.includes("text_to_video")) {
+      assert.equal(model.id, "gemini-omni-video", `only the verified provider may claim text_to_video`);
+      assert.equal(model.pricing, "paid", "the video model is paid — never claimed as free");
+      assert.equal(model.supportsAsyncTasks, true, "video generation is async (submit → poll → retrieve)");
+    }
     assert.ok(!model.capabilities.includes("music_generation"), `${model.id} selects music, it does not generate it`);
   }
 });
@@ -115,10 +120,19 @@ test("rejection: a TTS model is never eligible for research, and vice versa", ()
   assert.equal(geminiText?.reason, "incompatible_capability", "a text model is not a TTS model");
 });
 
-test("rejection: image_generation reports cannot-proceed, it does not pick a fallback of a different capability", () => {
+test("rejection: video generation never picks a fallback of a different capability", () => {
   const result = modelRegistry.selectModelsFor("image_to_video", { env: FULL_ENV });
-  assert.equal(result.eligible.length, 0);
-  assert.ok(result.rejected.every((r) => r.reason === "incompatible_capability"));
+  assert.equal(result.eligible.length, 0, "paid gate off → nothing eligible, never a text/image model in disguise");
+  // Every model that does NOT support image_to_video is rejected as
+  // incompatible (capability boundary holds). The one verified video model
+  // is rejected as paid_disabled — an honest gate, not a silent selection.
+  for (const r of result.rejected) {
+    if (r.model.id === "gemini-omni-video") {
+      assert.equal(r.reason, "paid_disabled");
+    } else {
+      assert.equal(r.reason, "incompatible_capability", `${r.model.id} must not serve image_to_video`);
+    }
+  }
 });
 
 /* ------------------------------------------------------------------ */

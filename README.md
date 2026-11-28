@@ -277,6 +277,14 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 | `GEMINI_IMAGE_MODEL` | Gemini image model used for scene visuals (default `gemini-2.5-flash-image`) |
 | `IMAGE_COST_PER_IMAGE_USD` | Per-image cost used for accounting (default `0.039`; verify against current provider pricing) |
 | `IMAGE_REQUEST_TIMEOUT_SEC` | Timeout for a single image-generation request (default `180`) |
+| `DOCUMENTARY_VIDEO_GEN_ENABLED` | `1` to generate **real documentary scene videos** from each scene's `visualPrompt` (Gemini Omni Flash, async submit→poll→retrieve). Default `0`. Requires `PAID_GENERATION_ENABLED=1` + `GEMINI_API_KEY`. Falls back to generated images, then procedural cards — never blocks the production |
+| `GEMINI_VIDEO_MODEL` | Video model (default `gemini-omni-1.2-flash`) |
+| `VIDEO_GEN_MAX_WAIT_SEC` | Hard polling budget for ONE video (default `300`) |
+| `VIDEO_GEN_JOB_MAX_WAIT_SEC` | Total video-generation waiting budget per job (default `1800`) |
+| `VIDEO_GEN_POLL_INTERVAL_SEC` | Status poll interval (default `5`) |
+| `VIDEO_GEN_FOREGROUND_TIMEOUT_SEC` | Bounded foreground fallback timeout (default `600`) |
+| `VIDEO_MIN_BYTES` | Minimum size for a generated video (default `100000`) |
+| `VIDEO_COST_PER_SECOND_USD` | Per-second cost for accounting (default `0.07`, the verified 720p rate) |
 
 ## Narration speed and caption styles
 
@@ -373,10 +381,36 @@ scene's `visualPrompt` instead of only the procedural FFmpeg gradient cards:
   `IMAGE_COST_PER_IMAGE_USD` (verify against current provider pricing) and
   logged per scene.
 
-No video-generation provider is registered yet: capabilities are never
-assumed from a provider catalog. Phase 4 verifies one async video provider's
-real submit/poll/retrieve flow and registers it here; the existing FFmpeg
-composition remains the default.
+### Phase 4 — provider-independent async video generation
+
+Documentary scenes can now use **real generated video** as the top asset
+source (video → image → procedural card). The engine is **provider-agnostic**
+(`src/lib/ai/video.ts`): every provider implements `VideoGenProvider`
+(`submit` → short non-blocking call that returns a provider task id, and
+`poll` → short status GET), and `generateVideo` orchestrates
+**submit → poll → retrieve** with a hard per-video wait budget
+(`VIDEO_GEN_MAX_WAIT_SEC`) and a per-job total
+(`VIDEO_GEN_JOB_MAX_WAIT_SEC`). No long-blocking HTTP call is ever made, and
+the output is verified (MP4 `ftyp` magic + minimum size) and probed before
+use.
+
+* **Verified provider** — Gemini Omni Flash (`gemini-omni-1.2-flash`) via the
+  GA Interactions API: `POST /v1beta/interactions` with `background: true`
+  returns an interaction id immediately; `GET /v1beta/interactions/{id}`
+  transitions `in_progress → completed/failed`; the completed response carries
+  the video as base64 (`data`) or a hosted `uri` (downloaded, polled to
+  `ACTIVE` when needed). If a model rejects background mode (400), submit
+  falls back to a single bounded foreground call. Same `GEMINI_API_KEY`.
+* **Cost control** — the model is registered as `paid` ($0.07/s at 720p, no
+  free tier) and is selected only when `PAID_GENERATION_ENABLED=1`;
+  `DOCUMENTARY_VIDEO_GEN_ENABLED` is a second, default-off gate. Each clip is
+  accounted at `VIDEO_COST_PER_SECOND_USD × clip seconds` and logged.
+* **Model choice** — Veo 3.1 preview is deprecated (shutdown 2026-10-22) and
+  is deliberately **not** used; Omni Flash is the current GA clip model.
+* **Fallback** — any failure, or an exhausted job wait budget, drops to
+  Phase-3 images, then procedural cards, each with a `warn` job event. The
+  single-worker in-process queue is preserved (polling is a bounded job-side
+  loop, not a new worker or an unbounded queue).
 
 ## External API (API keys)
 

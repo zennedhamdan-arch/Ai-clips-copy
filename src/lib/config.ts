@@ -223,6 +223,31 @@ export const config = {
   imageMinBytes: num("IMAGE_MIN_BYTES", 10_000),
   /** Per-image cost used for accounting (verify against provider pricing). */
   imageCostPerImageUsd: num("IMAGE_COST_PER_IMAGE_USD", 0.039),
+
+  /**
+   * Phase 4 — async video generation (provider-independent
+   * submit → poll → retrieve). OFF by default; requires the paid gate +
+   * GEMINI_API_KEY. Uses the verified Gemini Omni Flash Interactions API
+   * (background execution + non-blocking GET polling; never a long-blocking
+   * HTTP call). On any failure the documentary pipeline falls back to
+   * Phase-3 images, then to procedural cards.
+   */
+  documentaryVideoGenEnabled: bool("DOCUMENTARY_VIDEO_GEN_ENABLED", false),
+  geminiVideoModel: str("GEMINI_VIDEO_MODEL", "gemini-omni-1.2-flash"),
+  /** Hard cap on how long ONE video may take to generate (polling budget). */
+  videoGenMaxWaitSec: num("VIDEO_GEN_MAX_WAIT_SEC", 300),
+  /** Total video-generation waiting budget per JOB (cost/time control). */
+  videoGenJobMaxWaitSec: num("VIDEO_GEN_JOB_MAX_WAIT_SEC", 1800),
+  /** Poll interval for provider status (non-blocking GETs). */
+  videoGenPollIntervalSec: num("VIDEO_GEN_POLL_INTERVAL_SEC", 5),
+  /** Foreground fallback timeout if the provider rejects background mode. */
+  videoGenForegroundTimeoutSec: num("VIDEO_GEN_FOREGROUND_TIMEOUT_SEC", 600),
+  /** Generated videos smaller than this are rejected as invalid. */
+  videoMinBytes: num("VIDEO_MIN_BYTES", 100_000),
+  /** Sanity cap on generated clip length (provider max is 15s). */
+  videoMaxDurationSec: num("VIDEO_MAX_DURATION_SEC", 15),
+  /** Per-second cost (720p verified at $0.07/s for gemini-omni-1.2-flash). */
+  videoCostPerSecondUsd: num("VIDEO_COST_PER_SECOND_USD", 0.07),
 } as const;
 
 export type AnalysisProvider = "gemini" | "openrouter" | "groq" | "nvidia";

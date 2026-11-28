@@ -269,10 +269,10 @@ export type DocumentaryScene = {
   assetKey: string | null;
   assetStatus: NarrationState;
   assetError: string | null;
-  /** Where the visual came from ("generated" = AI image from visualPrompt,
-   *  "procedural" = FFmpeg gradient card fallback). Optional: absent on
-   *  checkpoints written before Phase 3. */
-  assetSource?: "generated" | "procedural";
+  /** Where the visual came from ("generated_video" = AI video clip from
+   *  visualPrompt, "generated" = AI image, "procedural" = FFmpeg gradient
+   *  card fallback). Optional: absent on checkpoints written before Phase 3. */
+  assetSource?: "generated_video" | "generated" | "procedural";
   audio: {
     status: NarrationState;
     provider: string | null;

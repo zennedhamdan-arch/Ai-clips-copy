@@ -6,7 +6,8 @@ import { clips, jobs } from "@/db/schema";
 import { config } from "./config";
 import { AppError } from "./errors";
 import { buildSceneImagePrompt, generateSceneImage, shouldTryImageGeneration } from "./ai/imagegen";
-import { concatVideos, composeFinalShort, composeScene, extractPoster, generateSceneCard, mediaDurationSeconds, probeVideo, stillToSceneCard, transcodeAudio } from "./ffmpeg";
+import { buildVideoPrompt, clampVideoDuration, generateVideo, shouldTryVideoGeneration } from "./ai/video";
+import { concatVideos, composeFinalShort, composeScene, extractPoster, generateSceneCard, loopVideoToSceneCard, mediaDurationSeconds, probeVideo, stillToSceneCard, transcodeAudio } from "./ffmpeg";
 import { clipObjectKey, downloadObjectToFile, headObject, uploadFileToR2 } from "./object-storage";
 import { estimateNarrationDurationSec, generateNarration, selectMusic, verifyAudioFile } from "./audio/router";
 import {
@@ -156,6 +157,10 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
       /* 5. Assets checkpoint (procedural FFmpeg scene cards) -------------- */
       const cardPaths: Array<string | null> = new Array<string | null>(scenes.length).fill(null);
       const cardDurations: Array<number | null> = new Array<number | null>(scenes.length).fill(null);
+      // Per-job budget for async video generation (Phase 4): a slow provider
+      // can consume at most this much waiting time; remaining scenes then use
+      // image/procedural assets. Per-scene fallback order: video → image → card.
+      let videoWaitRemainingSec = config.videoGenJobMaxWaitSec;
       for (let index = 0; index < scenes.length; index += 1) {
         const scene = scenes[index];
         const cardPath = path.join(ctx.workDir, `scene-${index}.mp4`);
@@ -174,8 +179,45 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
         // (Gemini image model). Only when both flags are on and a key
         // exists; ANY failure falls back to the procedural card below —
         // image generation never sinks the production.
+        // Phase 4: REAL async video generation (submit → poll → retrieve,
+        // Gemini Omni Flash, provider-independent contract). Any failure or
+        // exhausted job budget falls through to images, then the card.
+        let usedGeneratedVideo = false;
+        if (shouldTryVideoGeneration({
+          videoGenEnabled: config.documentaryVideoGenEnabled,
+          paidGenerationEnabled: config.paidGenerationEnabled,
+          apiKey: config.geminiApiKey,
+          visualPrompt: scene.visualPrompt,
+          jobWaitRemainingSec: videoWaitRemainingSec,
+          maxWaitSec: config.videoGenMaxWaitSec,
+        })) {
+          try {
+            const generated = await generateVideo({
+              prompt: buildVideoPrompt(scene.visualPrompt),
+              outPath: path.join(ctx.workDir, `scene-video-raw-${index}.mp4`),
+              durationSec: clampVideoDuration(scene.targetSec),
+              maxWaitSec: Math.min(config.videoGenMaxWaitSec, videoWaitRemainingSec),
+            });
+            await loopVideoToSceneCard({
+              input: generated.filePath,
+              output: cardPath,
+              durationSec: scene.targetSec,
+              width: config.targetWidth,
+              height: config.targetHeight,
+              fps: config.targetFps,
+            });
+            usedGeneratedVideo = true;
+            videoWaitRemainingSec = Math.max(0, videoWaitRemainingSec - generated.waitSec);
+            scene.assetSource = "generated_video";
+            scenes[index] = scene;
+            await logEvent(ctx, "info", "assets", `Scene ${index + 1}/${scenes.length} video generated via ${generated.provider}/${generated.model} (${generated.durationSec}s clip, ${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)}, waited ${generated.waitSec}s).`);
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} video generation failed (${msg.slice(0, 240)}) — falling back.`);
+          }
+        }
         let usedGeneratedImage = false;
-        if (shouldTryImageGeneration({
+        if (!usedGeneratedVideo && shouldTryImageGeneration({
           documentaryImageGenEnabled: config.documentaryImageGenEnabled,
           paidGenerationEnabled: config.paidGenerationEnabled,
           apiKey: config.geminiApiKey,
@@ -203,7 +245,7 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
             await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} image generation failed (${msg.slice(0, 240)}) — using procedural card fallback.`);
           }
         }
-        if (!usedGeneratedImage) {
+        if (!usedGeneratedVideo && !usedGeneratedImage) {
           scene.assetSource = "procedural";
           scenes[index] = scene;
           await generateSceneCard({
