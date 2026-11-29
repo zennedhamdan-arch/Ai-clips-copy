@@ -434,6 +434,28 @@ use.
   in R2 (never /tmp-only), and `jobs.scenes` records each scene's
   `assetSource`.
 
+### Phase 6 — dashboard with real workflow state (no fake %)
+
+* **Real progress** — every pipeline stage change (`setStage`, the single
+  funnel of all three pipelines) now persists a production checkpoint
+  (`src/lib/ai/production-checkpoint.ts` → `job_tasks` + `job_workflow`):
+  each plan task is derived from the REAL pipeline state — past stages
+  `completed`, the current stage's tasks `running`, future tasks `pending`,
+  failed jobs show the failed stage with the error. Optional work the
+  pipeline never does is reported honestly (`cancelled` + reason: e.g.
+  documentary fact-check `not_run_in_this_deployment`, images
+  `procedural_fallback`, music `no_music_selected`) — never faked as
+  completed.
+* **`GET /api/jobs/:id/production`** — per-task rows (slug, title,
+  worker role, **provider + model names**, paid flag, status, attempts,
+  error) + real cost (`jobs.cost_usd`) + budget. **No secrets**: rows
+  contain provider/model names only, never credentials. Jobs that predate
+  Phase 6 get an honest empty state.
+* **UI** — the active-job view shows a "Production tasks" panel
+  (`src/components/ProductionPanel.tsx`) with a status chip per task,
+  provider/model line, paid marker, errors, and the real cost-vs-budget
+  header. It refreshes with the job polling.
+
 ## External API (API keys)
 
 Connect your other projects to ClipForge with a key-authenticated REST surface.

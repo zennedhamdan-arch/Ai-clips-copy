@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ClipCard, formatBytes } from "@/components/ClipCard";
 import { JobProgress } from "@/components/JobProgress";
+import { ProductionPanel, type ProductionData } from "@/components/ProductionPanel";
 import { JOB_MODE_BADGES, ModeResults } from "@/components/ModeResults";
 import type { ApiJob, JobMode } from "@/lib/types";
 
@@ -107,6 +108,27 @@ export default function HomePage() {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<{ message: string; detail?: string } | null>(null);
   const [activeJob, setActiveJob] = useState<ApiJob | null>(null);
+  // Phase 6: real production state (tasks/providers/cost) for the active job.
+  const [production, setProduction] = useState<ProductionData | null>(null);
+  const activeJobId = activeJob?.id ?? null;
+  const activeJobStage = activeJob?.stage ?? null;
+  // The panel only renders while a job is active, so a no-job state needs no
+  // reset — switching jobs re-fetches on the id/stage change.
+  useEffect(() => {
+    if (!activeJobId) return;
+    let cancelled = false;
+    fetch(`/api/jobs/${activeJobId}/production`, { cache: "no-store" })
+      .then((response) => (response.ok ? response.json() : null))
+      .then((data) => {
+        if (!cancelled) setProduction((data as ProductionData | null) ?? null);
+      })
+      .catch(() => {
+        /* production panel is non-critical */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeJobId, activeJobStage]);
   const [history, setHistory] = useState<ApiJob[]>([]);
   const [selfTest, setSelfTest] = useState<string | null>(null);
   const [selfTestRunning, setSelfTestRunning] = useState(false);
@@ -1026,6 +1048,7 @@ export default function HomePage() {
       {activeJob ? (
         <section className="space-y-3">
           <JobProgress job={activeJob} />
+          <ProductionPanel production={production} />
           {activeJob.status === "failed" || activeJob.status === "partial" ? (
             <button
               type="button"

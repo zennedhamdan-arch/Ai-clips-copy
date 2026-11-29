@@ -1,5 +1,6 @@
 import fsp from "node:fs/promises";
 import { eq } from "drizzle-orm";
+import { scheduleProductionCheckpoint } from "./ai/production-checkpoint";
 import { db } from "@/db";
 import { jobEvents, jobs, type JobRow } from "@/db/schema";
 import { AppError } from "./errors";
@@ -43,6 +44,10 @@ export async function setStage(ctx: PipelineCtx, stage: Stage, detail?: string, 
       updatedAt: new Date(),
     })
     .where(eq(jobs.id, ctx.jobId));
+  // Phase 6: persist the real workflow state (plan tasks → status) so the
+  // dashboard shows real task-level progress. Fire-and-forget — a checkpoint
+  // write must never break the pipeline.
+  scheduleProductionCheckpoint(ctx.jobId);
 }
 
 export async function patchJob(ctx: PipelineCtx, patch: Partial<typeof jobs.$inferInsert>) {

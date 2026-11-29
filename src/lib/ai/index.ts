@@ -109,6 +109,13 @@ export {
 } from "./budget";
 
 export {
+  deriveProductionTasks,
+  persistProductionCheckpoint,
+  scheduleProductionCheckpoint,
+  type ProductionFacts,
+} from "./production-checkpoint";
+
+export {
   canTransitionTask,
   isTerminalTask,
   selectWorkerProvider,
