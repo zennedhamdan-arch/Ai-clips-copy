@@ -5,6 +5,7 @@ import { db } from "@/db";
 import { clips, jobs } from "@/db/schema";
 import { config } from "./config";
 import { AppError } from "./errors";
+import { addSpend, canSpend, describeBudget, type JobCostBudget } from "./ai/budget";
 import { buildSceneImagePrompt, generateSceneImage, shouldTryImageGeneration } from "./ai/imagegen";
 import { buildVideoPrompt, clampVideoDuration, generateVideo, shouldTryVideoGeneration } from "./ai/video";
 import { concatVideos, composeFinalShort, composeScene, extractPoster, generateSceneCard, loopVideoToSceneCard, mediaDurationSeconds, probeVideo, stillToSceneCard, transcodeAudio } from "./ffmpeg";
@@ -161,6 +162,15 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
       // can consume at most this much waiting time; remaining scenes then use
       // image/procedural assets. Per-scene fallback order: video → image → card.
       let videoWaitRemainingSec = config.videoGenJobMaxWaitSec;
+      // Phase 5: per-job cost budget (cost control). Resumable: starts from
+      // the persisted spend. Only KNOWN costs (generated video/image) count.
+      let jobBudget: JobCostBudget = { maxCostUsd: config.jobMaxCostUsd, spentUsd: job.costUsd ?? 0 };
+      /** Record a paid generation's cost, persist it, and report the cap. */
+      const recordSpend = async (usd: number, what: string): Promise<void> => {
+        jobBudget = addSpend(jobBudget, usd);
+        await patchJob(ctx, { costUsd: jobBudget.spentUsd });
+        await logEvent(ctx, "info", "assets", `${what} — job cost: ${describeBudget(jobBudget)}.`);
+      };
       for (let index = 0; index < scenes.length; index += 1) {
         const scene = scenes[index];
         const cardPath = path.join(ctx.workDir, `scene-${index}.mp4`);
@@ -191,29 +201,35 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
           jobWaitRemainingSec: videoWaitRemainingSec,
           maxWaitSec: config.videoGenMaxWaitSec,
         })) {
-          try {
-            const generated = await generateVideo({
-              prompt: buildVideoPrompt(scene.visualPrompt),
-              outPath: path.join(ctx.workDir, `scene-video-raw-${index}.mp4`),
-              durationSec: clampVideoDuration(scene.targetSec),
-              maxWaitSec: Math.min(config.videoGenMaxWaitSec, videoWaitRemainingSec),
-            });
-            await loopVideoToSceneCard({
-              input: generated.filePath,
-              output: cardPath,
-              durationSec: scene.targetSec,
-              width: config.targetWidth,
-              height: config.targetHeight,
-              fps: config.targetFps,
-            });
-            usedGeneratedVideo = true;
-            videoWaitRemainingSec = Math.max(0, videoWaitRemainingSec - generated.waitSec);
-            scene.assetSource = "generated_video";
-            scenes[index] = scene;
-            await logEvent(ctx, "info", "assets", `Scene ${index + 1}/${scenes.length} video generated via ${generated.provider}/${generated.model} (${generated.durationSec}s clip, ${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)}, waited ${generated.waitSec}s).`);
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} video generation failed (${msg.slice(0, 240)}) — falling back.`);
+          // Cost control: the clip's KNOWN cost must fit the job budget.
+          const videoDurationSec = clampVideoDuration(scene.targetSec);
+          if (!canSpend(jobBudget, videoDurationSec * config.videoCostPerSecondUsd)) {
+            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length}: job cost cap reached (${describeBudget(jobBudget)}) — skipping video generation, using fallback assets.`);
+          } else {
+            try {
+              const generated = await generateVideo({
+                prompt: buildVideoPrompt(scene.visualPrompt),
+                outPath: path.join(ctx.workDir, `scene-video-raw-${index}.mp4`),
+                durationSec: videoDurationSec,
+                maxWaitSec: Math.min(config.videoGenMaxWaitSec, videoWaitRemainingSec),
+              });
+              await loopVideoToSceneCard({
+                input: generated.filePath,
+                output: cardPath,
+                durationSec: scene.targetSec,
+                width: config.targetWidth,
+                height: config.targetHeight,
+                fps: config.targetFps,
+              });
+              usedGeneratedVideo = true;
+              videoWaitRemainingSec = Math.max(0, videoWaitRemainingSec - generated.waitSec);
+              scene.assetSource = "generated_video";
+              scenes[index] = scene;
+              await recordSpend(generated.costUsd, `Video ${index + 1}/${scenes.length} via ${generated.provider}/${generated.model} (${generated.durationSec}s clip, ${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)}, waited ${generated.waitSec}s)`);
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error);
+              await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} video generation failed (${msg.slice(0, 240)}) — falling back.`);
+            }
           }
         }
         let usedGeneratedImage = false;
@@ -223,7 +239,11 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
           apiKey: config.geminiApiKey,
           visualPrompt: scene.visualPrompt,
         })) {
-          try {
+          // Cost control: the image's KNOWN cost must fit the job budget.
+          if (!canSpend(jobBudget, config.imageCostPerImageUsd)) {
+            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length}: job cost cap reached (${describeBudget(jobBudget)}) — skipping image generation, using procedural card.`);
+          } else {
+            try {
             const generated = await generateSceneImage({
               prompt: buildSceneImagePrompt(scene.visualPrompt),
               outPath: path.join(ctx.workDir, `scene-image-${index}.png`),
@@ -239,10 +259,11 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
             usedGeneratedImage = true;
             scene.assetSource = "generated";
             scenes[index] = scene;
-            await logEvent(ctx, "info", "assets", `Scene ${index + 1}/${scenes.length} visual generated via ${generated.provider}/${generated.model} (${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)}/image).`);
-          } catch (error) {
-            const msg = error instanceof Error ? error.message : String(error);
-            await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} image generation failed (${msg.slice(0, 240)}) — using procedural card fallback.`);
+            await recordSpend(generated.costUsd, `Image ${index + 1}/${scenes.length} via ${generated.provider}/${generated.model} (${Math.round(generated.bytes / 1024)}KB, ~$${generated.costUsd.toFixed(3)})`);
+            } catch (error) {
+              const msg = error instanceof Error ? error.message : String(error);
+              await logEvent(ctx, "warn", "assets", `Scene ${index + 1}/${scenes.length} image generation failed (${msg.slice(0, 240)}) — using procedural card fallback.`);
+            }
           }
         }
         if (!usedGeneratedVideo && !usedGeneratedImage) {
@@ -395,6 +416,22 @@ export async function runDocumentaryPipeline(jobId: string): Promise<void> {
         retryable: true,
         });
       }
+      // R2 asset accounting + real cost summary (Phase 5): what each scene's
+      // visual came from, where everything lives, and what it cost.
+      const assetCounts = scenes.reduce(
+        (acc, scene) => {
+          const source = scene.assetSource ?? "procedural";
+          acc[source] += 1;
+          return acc;
+        },
+        { generated_video: 0, generated: 0, procedural: 0 } as Record<string, number>,
+      );
+      await logEvent(
+        ctx,
+        "info",
+        "finalizing",
+        `Assets in R2: ${scenes.length} scene visual(s) at jobs/${jobId}/assets/ (video=${assetCounts.generated_video}, image=${assetCounts.generated}, procedural=${assetCounts.procedural}) + final at ${objectKey}. Job cost (known AI generation): ${describeBudget(jobBudget)}.`,
+      );
       const posterPath = path.join(ctx.workDir, "final.jpg");
       const hasPoster = await extractPoster({ input: finalPath, output: posterPath, atSec: Math.min(3, finalProbe.durationSec / 2), width: 270 });
       let posterStored = false;

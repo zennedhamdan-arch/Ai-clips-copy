@@ -248,6 +248,19 @@ export const config = {
   videoMaxDurationSec: num("VIDEO_MAX_DURATION_SEC", 15),
   /** Per-second cost (720p verified at $0.07/s for gemini-omni-1.2-flash). */
   videoCostPerSecondUsd: num("VIDEO_COST_PER_SECOND_USD", 0.07),
+
+  /**
+   * Phase 5 — per-job hard cost cap (USD). null = no cap. When set, paid
+   * generation (video/image) that would push cumulative known spend over the
+   * cap is skipped for the rest of the job (fallback assets are used and a
+   * warn event is logged). Tracks KNOWN costs only (generated video/image);
+   * providers without per-use pricing are not guessed.
+   */
+  jobMaxCostUsd: (() => {
+    const raw = process.env.JOB_MAX_COST_USD?.trim();
+    const parsed = raw ? Number(raw) : NaN;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  })(),
 } as const;
 
 export type AnalysisProvider = "gemini" | "openrouter" | "groq" | "nvidia";

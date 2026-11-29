@@ -86,6 +86,14 @@ export const jobs = pgTable(
 
     analysisProvider: text("analysis_provider"),
     analysisModel: text("analysis_model"),
+    /**
+     * Cumulative KNOWN AI generation cost for the job (USD): generated video
+     * + generated image assets. Providers without per-use pricing are not
+     * guessed, so this is a floor, not a total invoice. Persisted so the
+     * dashboard can show real spend and the per-job cost cap (Phase 5)
+     * survives resume.
+     */
+    costUsd: real("cost_usd").notNull().default(0),
 
     error: jsonb("error").$type<{
       message: string;

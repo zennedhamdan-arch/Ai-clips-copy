@@ -285,6 +285,7 @@ The Movie Explainer and Documentary modes share a provider-agnostic audio layer
 | `VIDEO_GEN_FOREGROUND_TIMEOUT_SEC` | Bounded foreground fallback timeout (default `600`) |
 | `VIDEO_MIN_BYTES` | Minimum size for a generated video (default `100000`) |
 | `VIDEO_COST_PER_SECOND_USD` | Per-second cost for accounting (default `0.07`, the verified 720p rate) |
+| `JOB_MAX_COST_USD` | Hard per-job cost cap in USD for KNOWN AI generation (video+image). Empty = no cap. Paid generation that would exceed it is skipped (fallback assets + warn event). Persisted in `jobs.cost_usd`, survives resume |
 
 ## Narration speed and caption styles
 
@@ -411,6 +412,27 @@ use.
   Phase-3 images, then procedural cards, each with a `warn` job event. The
   single-worker in-process queue is preserved (polling is a bounded job-side
   loop, not a new worker or an unbounded queue).
+
+### Phase 5 — per-job cost control + R2 asset accounting
+
+* **Per-job cost cap** — `JOB_MAX_COST_USD` (empty = no cap) is a hard
+  ceiling on the job's **known** AI generation spend. Before each paid
+  generation (video or image), the planned cost is checked against
+  `spent + planned ≤ cap`; if it no longer fits, that paid op is skipped for
+  the rest of the job and the scene uses fallback assets (a `warn` event is
+  logged). `src/lib/ai/budget.ts` is the pure decision logic.
+* **Real cost tracking** — spend is persisted on the job (`jobs.cost_usd`,
+  migration `drizzle/0011_job_cost.sql`, additive) so it survives resume and
+  is the value the dashboard shows. Only **known** costs count (generated
+  video = seconds × rate, generated image = per-image rate); providers
+  without per-use pricing are never guessed, so the number is a floor, not
+  an invoice.
+* **R2 asset accounting** — at finalize the job logs a real summary: how
+  many scene visuals came from video / image / procedural, where every asset
+  lives under `jobs/{jobId}/`, the final object key, and the total cost
+  (`describeBudget`). Generated assets are always uploaded to and verified
+  in R2 (never /tmp-only), and `jobs.scenes` records each scene's
+  `assetSource`.
 
 ## External API (API keys)
 

@@ -100,6 +100,15 @@ export {
 } from "./video";
 
 export {
+  addSpend,
+  canSpend,
+  describeBudget,
+  remainingUsd,
+  roundUsd,
+  type JobCostBudget,
+} from "./budget";
+
+export {
   canTransitionTask,
   isTerminalTask,
   selectWorkerProvider,
