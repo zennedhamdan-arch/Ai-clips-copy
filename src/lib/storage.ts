@@ -4,7 +4,7 @@ import path from "node:path";
 import { config } from "./config";
 import { AppError } from "./errors";
 
-const PENDING_MARKER = "pending-upload";
+export const PENDING_MARKER = "pending-upload";
 
 export function storageRoot(): string {
   return config.storageDir;
@@ -85,9 +85,17 @@ export async function assertDiskSpace(requiredMb = config.minFreeDiskMb): Promis
   }
 }
 
-/** Delete work dirs whose retention window has passed. Returns removed job ids. */
+/**
+ * Delete work dirs whose retention window has passed. Returns removed job ids.
+ *
+ * Safety contract: a directory for which `isProtected` returns true is NEVER
+ * removed, no matter how stale it looks. Callers must protect every job that
+ * still exists in the database (active or within retention) — this function
+ * must not race a running pipeline over its work dir.
+ */
 export async function purgeExpiredJobs(
   isExpired: (expiresAt: Date | null) => boolean,
+  isProtected?: (jobId: string) => boolean,
 ): Promise<string[]> {
   const root = path.join(storageRoot(), "jobs");
   const removed: string[] = [];
@@ -96,6 +104,7 @@ export async function purgeExpiredJobs(
   const now = Date.now();
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
+    if (isProtected?.(entry.name)) continue; // live job (or pending uploads) — never touch
     const dir = path.join(root, entry.name);
     try {
       const stat = await fsp.stat(dir);

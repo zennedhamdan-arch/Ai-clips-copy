@@ -1,5 +1,6 @@
-import type { AnalysisCheckpoint } from "@/lib/types";
+import type { AnalysisCheckpoint, DocumentaryScene, ExplainerScript, JobMode, StoryAnalysisCheckpoint } from "@/lib/types";
 import {
+  boolean,
   index,
   integer,
   jsonb,
@@ -26,8 +27,16 @@ export const jobs = pgTable(
     stage: text("stage").notNull().default("queued"),
     stageDetail: text("stage_detail"),
     progress: integer("progress").notNull().default(0),
+    /** clips = legacy Video -> Shorts; movie_explainer and documentary add new pipelines. */
+    mode: text("mode").notNull().default("clips").$type<JobMode>(),
 
-    sourceType: text("source_type").notNull(), // upload | direct_url | dropbox | google_drive (`url` is legacy)
+    sourceType: text("source_type").notNull(), // upload | direct_url | dropbox | google_drive | idea (`url` is legacy)
+    /** Documentary idea/topic when mode = documentary. */
+    topic: text("topic"),
+    /** Optional pasted source material grounding the documentary research. */
+    topicText: text("topic_text"),
+    /** Desired narration length for movie/documentary jobs (seconds). */
+    targetSec: integer("target_sec"),
     sourceName: text("source_name").notNull(),
     sourceUrl: text("source_url"),
     /** Local path exists only while a worker is actively processing. */
@@ -52,6 +61,10 @@ export const jobs = pgTable(
     subtitlesEnabled: integer("subtitles_enabled").notNull().default(1),
     outputFormat: text("output_format").notNull().default("9:16"),
 
+    /** Narration speed multiplier for movie/documentary (0.5-2.0; null = 1.0). */
+    narrationRate: real("narration_rate"),
+    /** Caption style preset for burned-in subtitles (default | large | center | clean). */
+    captionStyle: text("caption_style"),
     musicObjectKey: text("music_object_key"),
     musicFileName: text("music_file_name"),
     musicAnalysis: jsonb("music_analysis").$type<{
@@ -64,8 +77,23 @@ export const jobs = pgTable(
     /** none | manual | auto; library assets are linked in job_media_assets. */
     mediaMode: text("media_mode").notNull().default("none"),
 
+    /** Resumable plot understanding (movie) or research + outline (documentary). */
+    storyAnalysis: jsonb("story_analysis").$type<StoryAnalysisCheckpoint>(),
+    /** Final original script with per-section narration checkpoints. */
+    script: jsonb("script").$type<ExplainerScript>(),
+    /** Documentary scene plan with per-scene asset/audio generation status. */
+    scenes: jsonb("scenes").$type<DocumentaryScene[]>(),
+
     analysisProvider: text("analysis_provider"),
     analysisModel: text("analysis_model"),
+    /**
+     * Cumulative KNOWN AI generation cost for the job (USD): generated video
+     * + generated image assets. Providers without per-use pricing are not
+     * guessed, so this is a floor, not a total invoice. Persisted so the
+     * dashboard can show real spend and the per-job cost cap (Phase 5)
+     * survives resume.
+     */
+    costUsd: real("cost_usd").notNull().default(0),
 
     error: jsonb("error").$type<{
       message: string;
@@ -246,8 +274,81 @@ export const jobEvents = pgTable(
   (table) => [index("job_events_job_id_idx").on(table.jobId)],
 );
 
+/**
+ * External API keys for programmatic access to the /api/v1 surface.
+ * Only a SHA-256 hash + a short display prefix are stored — the full key is
+ * shown exactly once at creation and can never be recovered (or logged).
+ */
+export const apiKeys = pgTable(
+  "api_keys",
+  {
+    id: text("id").primaryKey(),
+    name: text("name").notNull(),
+    /** Stable short prefix for identification (never secret on its own). */
+    keyPrefix: text("key_prefix").notNull(),
+    /** SHA-256 (hex) of the full key. The plaintext key is not stored. */
+    keyHash: text("key_hash").notNull(),
+    disabled: boolean("disabled").notNull().default(false),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+  },
+  (table) => [index("api_keys_prefix_idx").on(table.keyPrefix)],
+);
+
+/**
+ * AI Director task state (Phase 2): one row per workflow task per job.
+ * Idempotent task ids (task_${jobId}_${slug}) make upserts safe — a resumed
+ * job never duplicates task rows. Derived data for the dashboard; the
+ * authoritative checkpoint is job_workflow.snapshot.
+ */
+export const jobTasks = pgTable(
+  "job_tasks",
+  {
+    id: text("id").primaryKey(),
+    jobId: text("job_id")
+      .notNull()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    /** Stable plan slug (transcribe, script, render, …). */
+    slug: text("slug").notNull(),
+    workerRole: text("worker_role").notNull(),
+    provider: text("provider"),
+    model: text("model"),
+    paid: boolean("paid").notNull().default(false),
+    optional: boolean("optional").notNull().default(false),
+    status: text("status").notNull().default("pending"),
+    attempts: integer("attempts").notNull().default(0),
+    error: text("error"),
+    estimatedCostUsd: real("estimated_cost_usd"),
+    actualCostUsd: real("actual_cost_usd"),
+    dependsOn: jsonb("depends_on"),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [index("job_tasks_job_id_idx").on(table.jobId)],
+);
+
+/**
+ * One exact workflow checkpoint per job: the full WorkflowEngine snapshot
+ * (task states, spent budget, cancel flag). Resume = read this row and
+ * WorkflowEngine.restore(snapshot) — safe across crashes/restarts while
+ * keeping the single-worker in-process queue.
+ */
+export const jobWorkflow = pgTable(
+  "job_workflow",
+  {
+    jobId: text("job_id")
+      .primaryKey()
+      .references(() => jobs.id, { onDelete: "cascade" }),
+    snapshot: jsonb("snapshot").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+);
+
 export type JobRow = typeof jobs.$inferSelect;
 export type MediaAssetRow = typeof mediaAssets.$inferSelect;
 export type ClipRow = typeof clips.$inferSelect;
 export type JobEventRow = typeof jobEvents.$inferSelect;
 export type MusicTrackRow = typeof musicTracks.$inferSelect;
+export type ApiKeyRow = typeof apiKeys.$inferSelect;
+export type JobTaskRow = typeof jobTasks.$inferSelect;
+export type JobWorkflowRow = typeof jobWorkflow.$inferSelect;

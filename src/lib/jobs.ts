@@ -6,6 +6,7 @@ import { AppError, toErrorPayload } from "./errors";
 import { checkBinaries } from "./ffmpeg";
 import { runPipeline } from "./pipeline";
 import {
+  PENDING_MARKER,
   assertDiskSpace,
   assertStorageWritable,
   ensureStorage,
@@ -14,9 +15,12 @@ import {
 } from "./storage";
 import { checkR2, deleteObjects, deletePendingMusicOlderThan, headObject, sourceObjectKey } from "./object-storage";
 import { normalizeOutputFormat, type OutputFormat } from "./output-format";
+import { normalizeNarrationRate } from "./narration-rate";
+import { normalizeCaptionStyle } from "./subtitles";
 import { normalizeAssetIds, normalizeMediaMode, resolveJobAssets, type MediaMode } from "./media-library";
-import type { ApiJob, JobStatus, Stage } from "./types";
-import { STAGE_LABELS } from "./types";
+import { deleteJobPrefix } from "./object-storage";
+import type { ApiJob, DocumentaryScene, ExplainerScript, JobMode, JobStatus, Stage } from "./types";
+import { STAGE_LABELS, normalizeJobMode } from "./types";
 
 type QueueState = {
   pending: string[];
@@ -208,6 +212,20 @@ export function queueSnapshot(): { pending: number; running: number } {
 /* Cleanup                                                             */
 /* ------------------------------------------------------------------ */
 
+/**
+ * Local work-dir purge policy for cleanup. Pure so it is unit-testable
+ * without a database: a dir is only removable when its last activity left the
+ * retention window AND its job no longer has a database row (or it is the
+ * pending-uploads marker dir, which is always protected).
+ */
+export function buildPurgePolicy(cutoff: Date, liveJobIds: ReadonlySet<string>) {
+  return {
+    isExpired: (lastActivity: Date | null) =>
+      lastActivity !== null && lastActivity.getTime() < cutoff.getTime(),
+    isProtected: (jobId: string) => liveJobIds.has(jobId) || jobId === PENDING_MARKER,
+  };
+}
+
 export async function runCleanup(): Promise<{ removedJobs: number; removedDirs: string[]; removedPendingMusic: number }> {
   const cutoff = new Date(Date.now() - config.retentionHours * 3600 * 1000);
 
@@ -244,6 +262,9 @@ export async function runCleanup(): Promise<{ removedJobs: number; removedDirs: 
       // Delete the source last. If any output cleanup fails, the durable source
       // remains available and the database keeps every object reference.
       await deleteObjects(outputObjectKeys, "completed-job-retention-expired-output");
+      await deleteJobPrefix(removableJob.id, "completed-job-retention-expired-job-prefix").catch((error) => {
+        console.warn(`[R2 cleanup] job=${removableJob.id} prefix sweep skipped: ${(error as Error).message}`);
+      });
       await deleteObjects([claimed[0].sourceKey], "completed-job-retention-expired-source");
       await db.delete(jobs).where(and(eq(jobs.id, removableJob.id), eq(jobs.status, "cleanup_pending")));
       removedIds.push(removableJob.id);
@@ -254,7 +275,13 @@ export async function runCleanup(): Promise<{ removedJobs: number; removedDirs: 
   }
 
   const { purgeExpiredJobs } = await import("./storage");
-  const removedDirs = await purgeExpiredJobs((expiresAt) => Boolean(expiresAt && expiresAt.getTime() <= Date.now()));
+  // Guard against the cleanup scheduler racing a live pipeline: never purge the
+  // work dir of a job that still has a database row (queued, processing, or
+  // completed-but-within-retention). Only orphaned dirs (no matching row) are
+  // eligible, and only once their last activity leaves the retention window.
+  const liveJobs = await db.select({ id: jobs.id }).from(jobs);
+  const policy = buildPurgePolicy(cutoff, new Set(liveJobs.map((row) => row.id)));
+  const removedDirs = await purgeExpiredJobs(policy.isExpired, policy.isProtected);
   const referencedMusic = await db.select({ key: jobs.musicObjectKey }).from(jobs);
   const protectedMusicKeys = new Set(referencedMusic.flatMap((item) => item.key ? [item.key] : []));
   const removedPendingMusic = await deletePendingMusicOlderThan(cutoff, protectedMusicKeys);
@@ -281,7 +308,7 @@ export function startCleanupScheduler(): void {
 
 export type CreateJobInput = {
   id?: string;
-  sourceType: "upload" | "direct_url" | "dropbox" | "google_drive" | "url";
+  sourceType: "upload" | "direct_url" | "dropbox" | "google_drive" | "url" | "idea";
   sourceName: string;
   sourceUrl?: string | null;
   filePath?: string | null;
@@ -297,11 +324,31 @@ export type CreateJobInput = {
   mediaMode?: MediaMode;
   musicAssetIds?: string[];
   soundEffectAssetIds?: string[];
+  /** Pipeline mode (default "clips" = the original Video -> Shorts flow). */
+  mode?: JobMode;
+  /** Documentary idea/topic (mode = documentary). */
+  topic?: string | null;
+  /** Optional pasted source material for the documentary research stage. */
+  topicText?: string | null;
+  /** Target narration length for movie/documentary jobs. */
+  targetSec?: number | null;
+  /** Narration speed 0.5-2.0 for movie/documentary (1 = normal pace). */
+  narrationRate?: number | null;
+  /** Caption style preset for burned-in subtitles (default | large | center | clean). */
+  captionStyle?: string | null;
 };
 
 export async function createJob(input: CreateJobInput): Promise<string> {
   await ensureRuntime();
   await assertDiskSpace();
+
+  const mode = normalizeJobMode(input.mode);
+  if (mode === "documentary" && input.sourceType !== "idea") {
+    throw new AppError("bad_request", "Documentary jobs are created from an idea/topic, not a video source.", { status: 400 });
+  }
+  if (mode === "documentary" && !input.topic?.trim()) {
+    throw new AppError("bad_request", "A topic is required for documentary jobs.", { status: 400 });
+  }
 
   const requestedClips = Math.min(
     config.maxClipCount,
@@ -311,6 +358,19 @@ export async function createJob(input: CreateJobInput): Promise<string> {
     config.maxClipSec,
     Math.max(config.minClipSec, Math.round(input.maxClipSec ?? 45)),
   );
+  const targetSec = input.targetSec !== undefined && input.targetSec !== null
+    ? Math.max(30, Math.min(300, Math.round(input.targetSec)))
+    : null;
+  // Narration speed + caption style are meaningful for the narrated modes;
+  // storing them for every mode is harmless (clips mode ignores both).
+  const narrationRate =
+    mode === "movie_explainer" || mode === "documentary"
+      ? normalizeNarrationRate(input.narrationRate)
+      : null;
+  const captionStyle =
+    input.captionStyle !== undefined && input.captionStyle !== null && input.captionStyle !== ""
+      ? normalizeCaptionStyle(input.captionStyle)
+      : null;
 
   const mediaMode = normalizeMediaMode(input.mediaMode);
   const id = input.id ?? `job_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
@@ -350,8 +410,9 @@ export async function createJob(input: CreateJobInput): Promise<string> {
       id,
       status: "queued",
       stage: "queued",
+      mode,
       sourceType: input.sourceType,
-      sourceName: input.sourceName.slice(0, 200),
+      sourceName: (mode === "documentary" ? (input.topic?.trim() ?? "Documentary") : input.sourceName).slice(0, 200),
       sourceUrl: input.sourceUrl ?? null,
       filePath: input.filePath ?? null,
       sourceObjectKey: authoritativeSourceKey,
@@ -364,6 +425,11 @@ export async function createJob(input: CreateJobInput): Promise<string> {
       musicObjectKey: input.musicObjectKey ?? null,
       musicFileName: input.musicFileName?.slice(0, 200) ?? null,
       mediaMode,
+      topic: input.topic?.trim().slice(0, 200) || null,
+      topicText: input.topicText?.trim().slice(0, 30_000) || null,
+      targetSec,
+      narrationRate,
+      captionStyle,
       workDir: jobRoot(id),
       expiresAt: new Date(Date.now() + config.retentionHours * 3600 * 1000),
     });
@@ -379,14 +445,54 @@ export async function createJob(input: CreateJobInput): Promise<string> {
       jobId: id,
       stage: "queued",
       message:
-        input.sourceType !== "upload"
-          ? `${input.sourceType.replace("_", " ")} job queued: ${input.sourceUrl}`
-          : `Job queued for upload: ${input.sourceName} (${((authoritativeSourceSize ?? 0) / (1024 * 1024)).toFixed(1)}MB), sourceObjectKey=${authoritativeSourceKey}`,
+        mode === "documentary"
+          ? `Documentary job queued: ${input.topic?.trim()}`
+          : input.sourceType !== "upload"
+            ? `${input.sourceType.replace("_", " ")} job queued: ${input.sourceUrl}`
+            : `Job queued for upload: ${input.sourceName} (${((authoritativeSourceSize ?? 0) / (1024 * 1024)).toFixed(1)}MB), sourceObjectKey=${authoritativeSourceKey}`,
     });
   });
   console.info(`[job create] job=${id} sourceType=${input.sourceType} sourceObjectKey=${authoritativeSourceKey ?? "none"}`);
   enqueue(id);
   return id;
+}
+
+/** UI-safe summaries of the movie/documentary checkpoint documents. */
+function mapJobExtras(job: typeof jobs.$inferSelect): Pick<ApiJob, "mode" | "topic" | "targetSec" | "narrationRate" | "captionStyle" | "script" | "scenes"> {
+  const script = job.script as ExplainerScript | null;
+  const scenes = Array.isArray(job.scenes) ? (job.scenes as DocumentaryScene[]) : null;
+  return {
+    mode: normalizeJobMode(job.mode),
+    topic: job.topic,
+    targetSec: job.targetSec,
+    narrationRate: job.narrationRate,
+    captionStyle: job.captionStyle,
+    script: script && script.version === 1 && Array.isArray(script.sections)
+      ? {
+          title: script.title,
+          logline: script.logline,
+          sections: script.sections.map((section) => ({
+            heading: section.heading,
+            title: section.title,
+            narration: section.narration,
+            sceneStartSec: section.sceneStartSec,
+            sceneEndSec: section.sceneEndSec,
+            narrationSec: section.narrationSec,
+            audioStatus: section.audioStatus,
+          })),
+        }
+      : null,
+    scenes: scenes
+      ? scenes.map((scene) => ({
+          index: scene.index,
+          heading: scene.heading,
+          targetSec: scene.targetSec,
+          visualPrompt: scene.visualPrompt,
+          assetStatus: scene.assetStatus,
+          audioStatus: scene.audio?.status ?? "pending",
+        }))
+      : null,
+  };
 }
 
 function mapClip(row: typeof clips.$inferSelect) {
@@ -447,6 +553,7 @@ export async function getJob(jobId: string): Promise<ApiJob | null> {
     stageLabel: STAGE_LABELS[job.stage as Stage] ?? job.stage,
     stageDetail: job.stageDetail,
     progress: job.progress,
+    ...mapJobExtras(job),
     sourceType: job.sourceType,
     sourceName: job.sourceName,
     durationSec: job.durationSec,
@@ -503,6 +610,7 @@ export async function listJobs(limit = 12): Promise<ApiJob[]> {
     stageLabel: STAGE_LABELS[job.stage as Stage] ?? job.stage,
     stageDetail: job.stageDetail,
     progress: job.progress,
+    ...mapJobExtras(job),
     sourceType: job.sourceType,
     sourceName: job.sourceName,
     durationSec: job.durationSec,
@@ -547,6 +655,9 @@ export async function deleteJob(jobId: string): Promise<void> {
   // Keep database references unless all idempotent deletes succeed, and delete
   // the source last so a failure removing outputs cannot destroy retry data.
   await deleteObjects(outputObjectKeys, "user-deleted-job-output");
+  await deleteJobPrefix(jobId, "user-deleted-job-prefix").catch((error) => {
+    console.warn(`[R2 cleanup] job=${jobId} prefix sweep skipped: ${(error as Error).message}`);
+  });
   await deleteObjects([job.sourceObjectKey], "user-deleted-job-source");
   await db.delete(jobs).where(eq(jobs.id, jobId));
   await removePath(jobRoot(jobId));
